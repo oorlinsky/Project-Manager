@@ -74,6 +74,21 @@ function align() {
             "
           />
         </label>
+        <label class="flex items-end gap-2 text-xs text-muted cursor-pointer select-none pb-0.5">
+          <input
+            type="checkbox"
+            class="rounded border-border"
+            :checked="store.doc.project.scheduleBusinessDaysOnly"
+            @change="
+              store.patch((d) => {
+                d.project.scheduleBusinessDaysOnly = ($event.target as HTMLInputElement).checked
+              })
+            "
+          />
+          <span class="max-w-[14rem] leading-snug"
+            >Skip weekends (durations and schedule use business days only)</span
+          >
+        </label>
       </div>
     </section>
 

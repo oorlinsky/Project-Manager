@@ -1,7 +1,46 @@
-import { min as minDate, parseISO, format } from 'date-fns'
+import { min as minDate, parseISO, format, startOfDay, addDays } from 'date-fns'
 import type { ProjectFile, Task } from './schema'
 
 const ISO = (d: Date) => format(d, 'yyyy-MM-dd')
+
+function isWeekendDate(d: Date): boolean {
+  const dow = d.getDay()
+  return dow === 0 || dow === 6
+}
+
+/** First Mon–Fri on or after `d` (calendar day). */
+function snapStartToBusinessDay(d: Date): Date {
+  let x = startOfDay(d)
+  while (isWeekendDate(x)) x = addDays(x, 1)
+  return x
+}
+
+/**
+ * Map a CPM day index to a calendar date when indices count business days from `anchor`.
+ * Index 0 is `anchor`; each +1 moves to the next weekday.
+ */
+function businessIndexToDate(anchor: Date, index: number): Date {
+  let d = startOfDay(anchor)
+  let i = 0
+  while (i < index) {
+    d = addDays(d, 1)
+    if (!isWeekendDate(d)) i++
+  }
+  return d
+}
+
+/** Inclusive count of Mon–Fri days from start through end (both ends inclusive). */
+function inclusiveBusinessDaysBetween(start: Date, end: Date): number {
+  let a = startOfDay(start)
+  const b = startOfDay(end)
+  if (a > b) return 1
+  let n = 0
+  while (a <= b) {
+    if (!isWeekendDate(a)) n++
+    a = addDays(a, 1)
+  }
+  return Math.max(1, n)
+}
 
 export interface ScheduledTask {
   taskId: string
@@ -22,11 +61,12 @@ export interface ScheduleResult {
   cycleNodes: string[]
 }
 
-function taskDurationDays(t: Task): number {
+function taskDurationDays(t: Task, businessOnly: boolean): number {
   if (t.durationDays != null && t.durationDays > 0) return t.durationDays
   if (t.startDate && t.endDate) {
     const a = parseISO(t.startDate)
     const b = parseISO(t.endDate)
+    if (businessOnly) return inclusiveBusinessDaysBetween(a, b)
     const diff = Math.round((b.getTime() - a.getTime()) / 86400000) + 1
     return Math.max(1, diff)
   }
@@ -111,10 +151,17 @@ function detectCycle(
 
 /** Forward pass: ES/EF in day indices from origin */
 export function computeSchedule(doc: ProjectFile): ScheduleResult {
+  const businessOnly = doc.project.scheduleBusinessDaysOnly === true
+  const calendarOrigin = startOfDay(projectCalendarStart(doc))
+  const scheduleOrigin = businessOnly ? snapStartToBusinessDay(calendarOrigin) : calendarOrigin
+
+  const indexToIso = (idx: number) =>
+    businessOnly ? ISO(businessIndexToDate(scheduleOrigin, idx)) : ISO(addDays(scheduleOrigin, idx))
+
   const empty: ScheduleResult = {
     tasks: new Map(),
     bucketRollup: new Map(),
-    projectFinish: ISO(projectCalendarStart(doc)),
+    projectFinish: indexToIso(0),
     hasCycle: false,
     cycleNodes: [],
   }
@@ -126,13 +173,10 @@ export function computeSchedule(doc: ProjectFile): ScheduleResult {
     return { ...empty, hasCycle: true, cycleNodes: cycle }
   }
 
-  const origin = projectCalendarStart(doc)
-  const day0 = origin.getTime()
-
   const duration = new Map<string, number>()
   const isMilestone = new Map<string, boolean>()
   for (const t of doc.tasks) {
-    duration.set(t.id, taskDurationDays(t))
+    duration.set(t.id, taskDurationDays(t, businessOnly))
     isMilestone.set(t.id, false)
   }
   for (const [, m] of milestoneByBucket) {
@@ -171,8 +215,6 @@ export function computeSchedule(doc: ProjectFile): ScheduleResult {
   for (const n of nodeList) predList.set(n, [])
   for (const [u, v] of edges) predList.get(v)!.push(u)
 
-  const msPerDay = 86400000
-
   for (let iter = 0; iter < nodeList.length + 5; iter++) {
     let changed = false
     for (const n of topo) {
@@ -205,12 +247,13 @@ export function computeSchedule(doc: ProjectFile): ScheduleResult {
     if (!changed) break
   }
 
-  const horizon =
-    Math.max(
-      0,
-      ...doc.tasks.map((t) => efDay.get(t.id) ?? 0),
-      ...[...milestoneByBucket.values()].map((m) => efDay.get(m) ?? 0),
-    ) + 5
+  // Project horizon for backward pass: max early finish only. Padding the horizon
+  // would inflate late dates and slack, so no task would appear on the critical path.
+  const horizon = Math.max(
+    0,
+    ...doc.tasks.map((t) => efDay.get(t.id) ?? 0),
+    ...[...milestoneByBucket.values()].map((m) => efDay.get(m) ?? 0),
+  )
 
   const lfDay = new Map<string, number>()
   const lsDay = new Map<string, number>()
@@ -265,10 +308,10 @@ export function computeSchedule(doc: ProjectFile): ScheduleResult {
     const onCriticalPath = slack === 0
     tasks.set(t.id, {
       taskId: t.id,
-      es: ISO(new Date(day0 + es * msPerDay)),
-      ef: ISO(new Date(day0 + ef * msPerDay)),
-      ls: ISO(new Date(day0 + ls * msPerDay)),
-      lf: ISO(new Date(day0 + lf * msPerDay)),
+      es: indexToIso(es),
+      ef: indexToIso(ef),
+      ls: indexToIso(ls),
+      lf: indexToIso(lf),
       slackDays: slack,
       onCriticalPath,
     })
@@ -280,12 +323,12 @@ export function computeSchedule(doc: ProjectFile): ScheduleResult {
     const es = esDay.get(m) ?? 0
     const ef = efDay.get(m) ?? es
     bucketRollup.set(b.id, {
-      start: ISO(new Date(day0 + es * msPerDay)),
-      end: ISO(new Date(day0 + ef * msPerDay)),
+      start: indexToIso(es),
+      end: indexToIso(ef),
     })
   }
 
-  const projectFinish = ISO(new Date(day0 + maxEf * msPerDay))
+  const projectFinish = indexToIso(maxEf)
 
   return {
     tasks,

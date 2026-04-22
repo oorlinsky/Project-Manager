@@ -15,6 +15,7 @@ export function createEmptyProject(name = 'New project'): ProjectFile {
       createdAt: now,
       updatedAt: now,
       targetDate: null,
+      scheduleBusinessDaysOnly: false,
     },
     people: [{ id: p1, name: 'Me' }],
     buckets: [{ id: b1, name: 'Phase 1', anchorDate: null }],

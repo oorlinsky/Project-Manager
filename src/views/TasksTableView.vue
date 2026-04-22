@@ -47,13 +47,30 @@ type DisplayRow =
   | { kind: 'bucket'; bucket: Bucket }
   | { kind: 'task'; task: Task; isLastInBucket: boolean }
 
+/** `''` = all owners; `__unassigned__` = no owner; otherwise a `people[].id`. */
+const ownerFilterKey = ref('')
+
+watch(
+  () => store.doc?.project.id ?? null,
+  () => {
+    ownerFilterKey.value = ''
+  },
+)
+
 const displayRows = computed<DisplayRow[]>(() => {
   const doc = store.doc
   if (!doc) return []
+  const key = ownerFilterKey.value
   const rows: DisplayRow[] = []
   for (const b of doc.buckets) {
+    let inBucket = doc.tasks.filter((t) => t.bucketId === b.id)
+    if (key === '__unassigned__') {
+      inBucket = inBucket.filter((t) => t.ownerId == null)
+    } else if (key !== '') {
+      inBucket = inBucket.filter((t) => t.ownerId === key)
+    }
+    if (key !== '' && inBucket.length === 0) continue
     rows.push({ kind: 'bucket', bucket: b })
-    const inBucket = doc.tasks.filter((t) => t.bucketId === b.id)
     for (let i = 0; i < inBucket.length; i++) {
       const t = inBucket[i]!
       rows.push({
@@ -464,7 +481,23 @@ function rowCellClass(row: DisplayRow, ci: number): string {
         </span>
         <span v-if="store.schedule?.hasCycle" class="text-xs font-medium text-health-red">Cycle</span>
       </div>
-      <details v-if="store.doc" class="relative z-20 text-sm" @click.stop>
+      <div class="flex flex-wrap items-center justify-end gap-2">
+        <label
+          v-if="store.doc"
+          class="flex items-center gap-2 text-sm text-slate-600"
+        >
+          <span class="shrink-0 font-medium text-slate-500">Owner</span>
+          <select
+            v-model="ownerFilterKey"
+            class="min-w-[10rem] max-w-[14rem] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-800 shadow-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-400/20"
+            aria-label="Filter tasks by owner"
+          >
+            <option value="">All owners</option>
+            <option value="__unassigned__">Unassigned</option>
+            <option v-for="p in people" :key="p.id" :value="p.id">{{ p.name }}</option>
+          </select>
+        </label>
+        <details v-if="store.doc" class="relative z-20 text-sm" @click.stop>
         <summary
           class="cursor-pointer list-none rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 shadow-sm hover:bg-slate-50 [&::-webkit-details-marker]:hidden"
         >
@@ -494,7 +527,14 @@ function rowCellClass(row: DisplayRow, ci: number): string {
           </label>
         </div>
       </details>
+      </div>
     </div>
+    <p
+      v-if="store.doc && ownerFilterKey && displayRows.length === 0"
+      class="mb-2 text-sm text-slate-500"
+    >
+      No tasks match this owner filter.
+    </p>
     <p v-if="!store.doc" class="text-muted">Open or create a project first.</p>
     <div
       v-else

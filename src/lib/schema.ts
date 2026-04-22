@@ -61,6 +61,11 @@ export const projectMetaSchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
   targetDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  /**
+   * When true, CPM uses business days only (Mon–Fri): durations and lags skip weekends.
+   * When false, each schedule step is one calendar day (legacy behavior).
+   */
+  scheduleBusinessDaysOnly: z.boolean().default(false),
 })
 
 /** Tasks table columns (order for visibility / persistence). */
