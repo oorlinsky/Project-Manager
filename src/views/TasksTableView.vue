@@ -1,0 +1,814 @@
+<script setup lang="ts">
+/**
+ * Keyboard: focus the grid, ArrowUp/Down change row, ArrowLeft/Right change column (ID + task fields).
+ * Rows form a tree: each bucket is a parent, tasks under it are children (see displayRows).
+ */
+import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
+import { useProjectStore } from '@/stores/project'
+import {
+  TASKS_TABLE_COLUMN_KEYS,
+  type TaskStatus,
+  type Dependency,
+  type Bucket,
+  type Task,
+  type TasksTableColumnKey,
+} from '@/lib/schema'
+import TaskDescriptionCell from '@/components/TaskDescriptionCell.vue'
+import TaskDescriptionEditDialog from '@/components/TaskDescriptionEditDialog.vue'
+import { isDescriptionHtmlEffectivelyEmpty } from '@/lib/descriptionHtml'
+
+const store = useProjectStore()
+
+const descDialogOpen = ref(false)
+const descDialogTaskId = ref<string | null>(null)
+const descDialogTitle = ref('')
+const descDialogHtml = ref('')
+
+function openDescriptionDialog(taskId: string, title: string, html: string) {
+  descDialogTaskId.value = taskId
+  descDialogTitle.value = title
+  descDialogHtml.value = html
+  descDialogOpen.value = true
+}
+
+function onDescriptionDialogSave(html: string) {
+  const id = descDialogTaskId.value
+  if (!id) return
+  store.patch((d) => {
+    const t = d.tasks.find((x) => x.id === id)
+    if (t) t.description = html
+  })
+}
+
+const ALL_COLS = TASKS_TABLE_COLUMN_KEYS
+type AllCol = TasksTableColumnKey
+
+type DisplayRow =
+  | { kind: 'bucket'; bucket: Bucket }
+  | { kind: 'task'; task: Task; isLastInBucket: boolean }
+
+const displayRows = computed<DisplayRow[]>(() => {
+  const doc = store.doc
+  if (!doc) return []
+  const rows: DisplayRow[] = []
+  for (const b of doc.buckets) {
+    rows.push({ kind: 'bucket', bucket: b })
+    const inBucket = doc.tasks.filter((t) => t.bucketId === b.id)
+    for (let i = 0; i < inBucket.length; i++) {
+      const t = inBucket[i]!
+      rows.push({
+        kind: 'task',
+        task: t,
+        isLastInBucket: i === inBucket.length - 1,
+      })
+    }
+  }
+  return rows
+})
+
+const people = computed(() => store.doc?.people ?? [])
+const schedule = computed(() => store.schedule)
+
+/** Same RYG logic as the app header; shown on the Tasks view for quick status. */
+const tasksTableHealth = computed(() => {
+  if (!store.doc) return null
+  if (!store.schedule) return null
+  return store.health ?? 'green'
+})
+
+const hiddenColumnSet = computed(
+  () =>
+    new Set<TasksTableColumnKey>(store.doc?.ui?.tasksTableHiddenColumns ?? []),
+)
+
+const visibleCols = computed(() => ALL_COLS.filter((c) => !hiddenColumnSet.value.has(c)))
+
+const focusRow = ref(0)
+const focusCol = ref(0)
+
+watch(
+  displayRows,
+  (rows) => {
+    if (focusRow.value >= rows.length) focusRow.value = Math.max(0, rows.length - 1)
+  },
+  { deep: true },
+)
+
+watch(visibleCols, (cols) => {
+  if (focusCol.value >= cols.length) focusCol.value = Math.max(0, cols.length - 1)
+})
+
+function colLabel(c: AllCol): string {
+  if (c === 'id') return 'ID'
+  switch (c) {
+    case 'title':
+      return 'Title'
+    case 'ownerId':
+      return 'Owner'
+    case 'status':
+      return 'Status'
+    case 'completionPercent':
+      return 'Complete %'
+    case 'durationDays':
+      return 'Days'
+    case 'es':
+      return 'Start'
+    case 'ef':
+      return 'End'
+    case 'dependencies':
+      return 'Deps'
+    case 'description':
+      return 'Description'
+  }
+}
+
+function formatDeps(deps: Dependency[]): string {
+  return deps.map((d) => `${d.predecessorType}:${d.predecessorId}`).join(', ')
+}
+
+/** In-progress text while the deps cell is focused (avoids :value resets wiping typing). */
+const depDraft = ref<Record<string, string>>({})
+
+function depInputValue(taskId: string, deps: Dependency[]): string {
+  const d = depDraft.value[taskId]
+  return d !== undefined ? d : formatDeps(deps)
+}
+
+function onDepFieldFocus(taskId: string, deps: Dependency[]) {
+  depDraft.value = { ...depDraft.value, [taskId]: formatDeps(deps) }
+}
+
+function onDepFieldInput(taskId: string, raw: string) {
+  depDraft.value = { ...depDraft.value, [taskId]: raw }
+}
+
+function commitDepsField(taskId: string) {
+  const raw = depDraft.value[taskId]
+  if (raw === undefined) return
+  parseDeps(taskId, raw)
+  const next = { ...depDraft.value }
+  delete next[taskId]
+  depDraft.value = next
+}
+
+/** Parses comma-separated deps: `task:id`, `bucket:id`, or bare `id` (treated as task). */
+function parseDeps(taskId: string, raw: string) {
+  const parts = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const deps: Dependency[] = []
+  for (const p of parts) {
+    const idx = p.indexOf(':')
+    if (idx < 1) {
+      if (p) deps.push({ predecessorType: 'task', predecessorId: p })
+      continue
+    }
+    const type = p.slice(0, idx).trim()
+    const id = p.slice(idx + 1).trim()
+    if (type !== 'task' && type !== 'bucket') continue
+    if (!id) continue
+    deps.push({ predecessorType: type, predecessorId: id })
+  }
+  store.patch((d) => {
+    const t = d.tasks.find((x) => x.id === taskId)
+    if (t) t.dependencies = deps
+  })
+}
+
+function effective(taskId: string): { es: string; ef: string } | null {
+  const s = schedule.value?.tasks.get(taskId)
+  if (!s) return null
+  return { es: s.es, ef: s.ef }
+}
+
+function lastTaskInBucket(bucketId: string): Task | null {
+  const d = store.doc
+  if (!d) return null
+  let last: Task | null = null
+  for (const t of d.tasks) {
+    if (t.bucketId === bucketId) last = t
+  }
+  return last
+}
+
+/** Open row menu anchored to the trigger (teleported so it is not clipped by the scroll container). */
+const menuState = ref<{ row: number; top: number; left: number } | null>(null)
+const menuPanelRef = ref<HTMLElement | null>(null)
+
+const menuPanelStyle = computed(() => {
+  const m = menuState.value
+  if (!m) return {}
+  return {
+    position: 'fixed' as const,
+    top: `${m.top}px`,
+    left: `${m.left}px`,
+    minWidth: '14rem',
+    zIndex: 9999,
+  }
+})
+
+const menuTargetRow = computed(() => {
+  const r = menuState.value?.row
+  if (r == null) return null
+  return displayRows.value[r] ?? null
+})
+
+function closeMenu() {
+  menuState.value = null
+}
+
+function onDocMouseDown(e: MouseEvent) {
+  if (!menuState.value) return
+  const el = e.target as Node
+  if (menuPanelRef.value?.contains(el)) return
+  if ((e.target as HTMLElement).closest('[data-menu-trigger]')) return
+  closeMenu()
+}
+
+onMounted(() => document.addEventListener('mousedown', onDocMouseDown, true))
+onUnmounted(() => document.removeEventListener('mousedown', onDocMouseDown, true))
+
+function toggleRowMenu(r: number, e: MouseEvent) {
+  const btn = e.currentTarget as HTMLElement
+  if (menuState.value?.row === r) {
+    closeMenu()
+    return
+  }
+  const rect = btn.getBoundingClientRect()
+  const panelW = 224
+  const left = Math.min(Math.max(8, rect.right - panelW), window.innerWidth - panelW - 8)
+  menuState.value = {
+    row: r,
+    top: rect.bottom + 4,
+    left,
+  }
+}
+
+function menuAddTask() {
+  const r = menuState.value?.row
+  if (r == null) return
+  addTaskAfterRow(r)
+  closeMenu()
+}
+
+function menuAddSiblingBucketBelow() {
+  const r = menuState.value?.row
+  if (r == null) return
+  const row = displayRows.value[r]
+  if (!row || row.kind !== 'bucket') return
+  store.insertBucketNear({ type: 'after', anchorBucketId: row.bucket.id })
+  closeMenu()
+}
+
+function menuRemoveRow() {
+  const r = menuState.value?.row
+  if (r == null) return
+  const row = displayRows.value[r]
+  if (!row) {
+    closeMenu()
+    return
+  }
+  if (row.kind === 'bucket') {
+    const d = store.doc
+    if (!d) return
+    if (d.buckets.length <= 1) {
+      window.alert('You need at least one bucket. Create another bucket before deleting this one.')
+      closeMenu()
+      return
+    }
+    if (
+      !window.confirm(
+        `Delete bucket “${row.bucket.name}” and all tasks inside it? Dependencies pointing to them will be cleared.`,
+      )
+    ) {
+      return
+    }
+    store.removeBucketAndTasks(row.bucket.id)
+  } else {
+    if (!window.confirm(`Delete task “${row.task.title || row.task.id}”?`)) return
+    store.removeTask(row.task.id)
+  }
+  closeMenu()
+}
+
+function columnIsVisible(c: TasksTableColumnKey): boolean {
+  return !hiddenColumnSet.value.has(c)
+}
+
+function toggleTasksTableColumn(c: TasksTableColumnKey, visible: boolean) {
+  store.patch((doc) => {
+    const hidden = new Set(doc.ui.tasksTableHiddenColumns)
+    if (visible) {
+      hidden.delete(c)
+    } else {
+      const trial = new Set(hidden)
+      trial.add(c)
+      const nShown = TASKS_TABLE_COLUMN_KEYS.filter((k) => !trial.has(k)).length
+      if (nShown < 1) return
+      hidden.add(c)
+    }
+    doc.ui.tasksTableHiddenColumns = TASKS_TABLE_COLUMN_KEYS.filter((k) => hidden.has(k))
+  })
+}
+
+function onKeyDown(e: KeyboardEvent) {
+  const rowCount = displayRows.value.length
+  const colCount = visibleCols.value.length
+  if (!rowCount) return
+
+  if (e.key === 'Escape') {
+    if (menuState.value) {
+      e.preventDefault()
+      closeMenu()
+    }
+    return
+  }
+
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+    e.preventDefault()
+    if (e.key === 'ArrowUp') focusRow.value = Math.max(0, focusRow.value - 1)
+    if (e.key === 'ArrowDown') focusRow.value = Math.min(rowCount - 1, focusRow.value + 1)
+    if (e.key === 'ArrowLeft') focusCol.value = Math.max(0, focusCol.value - 1)
+    if (e.key === 'ArrowRight') focusCol.value = Math.min(colCount - 1, focusCol.value + 1)
+    queueFocus()
+  }
+}
+
+const tableWrap = ref<HTMLElement | null>(null)
+
+function queueFocus() {
+  requestAnimationFrame(() => {
+    const sel = `[data-row="${focusRow.value}"][data-col="${focusCol.value}"]`
+    const el = tableWrap.value?.querySelector(sel) as HTMLElement | null
+    el?.focus()
+  })
+}
+
+const statuses: TaskStatus[] = ['new', 'in-progress', 'done', 'blocked', 'on-hold']
+
+/** Status choices when completion drops below 100% after having been 100%. */
+const STATUSES_BELOW_FULL_COMPLETION: TaskStatus[] = ['new', 'in-progress', 'blocked', 'on-hold']
+
+function clampCompletionPercent(raw: string): number {
+  const v = Math.round(Number(raw))
+  if (!Number.isFinite(v)) return 0
+  return Math.min(100, Math.max(0, v))
+}
+
+function promptStatusAfterDroppingFromFullCompletion(): TaskStatus | null {
+  const lines = STATUSES_BELOW_FULL_COMPLETION.map((s, i) => `${i + 1}. ${s}`).join('\n')
+  const raw = window.prompt(
+    `Completion is below 100%. Which status should this task use?\n\n${lines}\n\nEnter a number (1–${STATUSES_BELOW_FULL_COMPLETION.length}) or the status text.`,
+  )
+  if (raw == null) return null
+  const t = raw.trim()
+  const n = parseInt(t, 10)
+  if (t === String(n) && n >= 1 && n <= STATUSES_BELOW_FULL_COMPLETION.length) {
+    return STATUSES_BELOW_FULL_COMPLETION[n - 1]!
+  }
+  if (STATUSES_BELOW_FULL_COMPLETION.includes(t as TaskStatus)) return t as TaskStatus
+  window.alert('Unrecognized choice.')
+  return null
+}
+
+function onTaskCompletionChange(taskId: string, e: Event) {
+  const el = e.target as HTMLInputElement
+  const newPct = clampCompletionPercent(el.value)
+  const doc = store.doc
+  if (!doc) return
+  const task = doc.tasks.find((x) => x.id === taskId)
+  if (!task) return
+  const oldPct = task.completionPercent
+
+  if (newPct === 100 && oldPct < 100) {
+    store.patch((d) => {
+      const t = d.tasks.find((x) => x.id === taskId)
+      if (!t) return
+      t.completionPercent = newPct
+      t.status = 'done'
+      t.blockedNote = null
+    })
+    return
+  }
+
+  if (oldPct === 100 && newPct < 100) {
+    const next = promptStatusAfterDroppingFromFullCompletion()
+    if (next == null) {
+      el.value = String(oldPct)
+      return
+    }
+    store.patch((d) => {
+      const t = d.tasks.find((x) => x.id === taskId)
+      if (!t) return
+      t.completionPercent = newPct
+      t.status = next
+      if (next !== 'blocked') t.blockedNote = null
+      else if (!t.blockedNote?.trim()) t.blockedNote = 'Blocked'
+    })
+    return
+  }
+
+  store.patch((d) => {
+    const t = d.tasks.find((x) => x.id === taskId)
+    if (t) t.completionPercent = newPct
+  })
+}
+
+function onFocusIn(e: FocusEvent) {
+  const t = e.target as HTMLElement
+  const r = t.dataset.row
+  const c = t.dataset.col
+  if (r != null && c != null) {
+    focusRow.value = Number(r)
+    focusCol.value = Number(c)
+  }
+}
+
+/** Append a task in this bucket (end of bucket) or insert after this task. */
+function addTaskAfterRow(r: number) {
+  const row = displayRows.value[r]
+  if (!row) return
+  if (row.kind === 'bucket') {
+    const last = lastTaskInBucket(row.bucket.id)
+    if (last) store.insertTaskNear({ type: 'after_task', taskId: last.id })
+    else store.insertTaskNear({ type: 'bucket_last', bucketId: row.bucket.id })
+  } else {
+    store.insertTaskNear({ type: 'after_task', taskId: row.task.id })
+  }
+}
+
+function rowCellClass(row: DisplayRow, ci: number): string {
+  const base = 'px-2 py-1 align-top'
+  if (row.kind === 'task' && ci === 0) return `${base} pl-3`
+  return base
+}
+
+</script>
+
+<template>
+  <div class="p-4">
+    <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex min-w-0 flex-wrap items-center gap-2">
+        <h2 class="text-xl font-semibold">Tasks</h2>
+        <span
+          v-if="tasksTableHealth"
+          class="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium uppercase tracking-wide"
+          :class="{
+            'bg-emerald-100 text-health-green': tasksTableHealth === 'green',
+            'bg-amber-100 text-health-yellow': tasksTableHealth === 'yellow',
+            'bg-red-100 text-health-red': tasksTableHealth === 'red',
+          }"
+        >
+          {{ tasksTableHealth }}
+        </span>
+        <span v-if="store.schedule?.hasCycle" class="text-xs font-medium text-health-red">Cycle</span>
+      </div>
+      <details v-if="store.doc" class="relative z-20 text-sm" @click.stop>
+        <summary
+          class="cursor-pointer list-none rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 shadow-sm hover:bg-slate-50 [&::-webkit-details-marker]:hidden"
+        >
+          Columns
+        </summary>
+        <div
+          class="absolute right-0 mt-1 min-w-[13rem] rounded-xl border border-slate-200/90 bg-white py-2 text-slate-800 shadow-lg ring-1 ring-slate-900/5"
+          @mousedown.stop
+        >
+          <p class="border-b border-slate-100 px-3 pb-2 text-xs font-medium text-slate-500">
+            Shown in table (saved in project file)
+          </p>
+          <label
+            v-for="c in ALL_COLS"
+            :key="c"
+            class="flex cursor-pointer items-center gap-2 px-3 py-1.5 hover:bg-slate-50"
+          >
+            <input
+              type="checkbox"
+              class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500/30"
+              :checked="columnIsVisible(c)"
+              @change="
+                toggleTasksTableColumn(c, ($event.target as HTMLInputElement).checked)
+              "
+            />
+            <span>{{ colLabel(c) }}</span>
+          </label>
+        </div>
+      </details>
+    </div>
+    <p v-if="!store.doc" class="text-muted">Open or create a project first.</p>
+    <div
+      v-else
+      ref="tableWrap"
+      class="tasks-table-scroll max-h-[min(78vh,44rem)] rounded-2xl border border-slate-200/90 bg-white shadow-sm shadow-slate-900/5 outline-none ring-offset-2 focus-visible:ring-2 focus-visible:ring-indigo-400/50"
+      tabindex="0"
+      role="treegrid"
+      :aria-rowcount="displayRows.length"
+      :aria-colcount="visibleCols.length + 1"
+      @keydown="onKeyDown"
+      @focusin="onFocusIn"
+      @scroll="closeMenu"
+    >
+      <table class="w-max min-w-full text-sm text-slate-800">
+        <thead
+          class="sticky top-0 z-10 bg-gradient-to-b from-slate-50 to-slate-100/95 text-left text-xs font-semibold uppercase tracking-wide text-slate-500 shadow-sm shadow-slate-900/5"
+        >
+          <tr>
+            <th
+              v-for="c in visibleCols"
+              :key="c"
+              class="px-3 py-3 border-b border-slate-200/80"
+            >
+              {{ colLabel(c) }}
+            </th>
+            <th
+              class="w-12 px-1 py-3 border-b border-slate-200/80 text-center text-slate-400 normal-case"
+            >
+              <span class="sr-only">Row actions</span>
+              <span class="text-lg leading-none text-slate-400" aria-hidden="true">⋯</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="(row, r) in displayRows"
+            :key="row.kind === 'bucket' ? `b-${row.bucket.id}` : `t-${row.task.id}`"
+            class="border-b border-slate-100 transition-colors"
+            :class="[
+              row.kind === 'bucket'
+                ? 'bg-gradient-to-r from-indigo-50 via-violet-50/80 to-fuchsia-50/40 border-l-[3px] border-l-indigo-400'
+                : 'bg-slate-50/40 hover:bg-slate-50/90',
+              r === focusRow ? 'ring-1 ring-inset ring-indigo-300/60 bg-indigo-50/20' : '',
+            ]"
+            :aria-level="row.kind === 'bucket' ? 1 : 2"
+          >
+            <td
+              v-for="(c, ci) in visibleCols"
+              :key="String(c)"
+              :class="rowCellClass(row, ci)"
+            >
+              <template v-if="row.kind === 'bucket'">
+                <template v-if="c === 'id'">
+                  <div class="flex items-start gap-2">
+                    <span
+                      class="mt-0.5 shrink-0 text-[10px] font-semibold uppercase tracking-wide text-indigo-500"
+                      aria-hidden="true"
+                      title="Bucket"
+                      >Bucket</span
+                    >
+                    <span
+                      :data-row="r"
+                      :data-col="ci"
+                      tabindex="0"
+                      class="block min-w-0 flex-1 font-mono text-[11px] text-indigo-700/80 select-all outline-none focus:ring-2 focus:ring-indigo-400/40 rounded-md px-1.5 py-0.5 bg-white/60"
+                      >{{ row.bucket.id }}</span
+                    >
+                  </div>
+                </template>
+                <template v-else-if="c === 'title'">
+                  <input
+                    :data-row="r"
+                    :data-col="ci"
+                    class="w-full min-w-[8rem] rounded-lg border border-indigo-200/70 bg-white/90 px-2.5 py-1.5 text-sm font-semibold text-slate-900 shadow-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-400/25"
+                    :value="row.bucket.name"
+                    @input="
+                      (e) =>
+                        store.patch((d) => {
+                          const b = d.buckets.find((x) => x.id === row.bucket.id)
+                          if (b) b.name = (e.target as HTMLInputElement).value
+                        })
+                    "
+                  />
+                </template>
+                <template v-else>
+                  <span class="text-slate-400">—</span>
+                </template>
+              </template>
+
+              <template v-else>
+                <template v-if="c === 'id'">
+                  <div class="flex items-start gap-1.5">
+                    <span
+                      class="w-5 shrink-0 select-none pt-0.5 text-center font-mono text-xs leading-none text-slate-400"
+                      aria-hidden="true"
+                      >{{ row.isLastInBucket ? '└' : '├' }}</span
+                    >
+                    <span
+                      :data-row="r"
+                      :data-col="ci"
+                      tabindex="0"
+                      class="block min-w-0 flex-1 font-mono text-[11px] text-slate-600 select-all outline-none focus:ring-2 focus:ring-indigo-400/40 rounded-md px-1.5 py-0.5 bg-white"
+                      >{{ row.task.id }}</span
+                    >
+                  </div>
+                </template>
+                <template v-else-if="c === 'title'">
+                  <input
+                    :data-row="r"
+                    :data-col="ci"
+                    class="w-full min-w-[8rem] rounded-lg border border-slate-200 bg-slate-50/80 px-2.5 py-1.5 text-sm text-slate-900 shadow-sm focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400/25"
+                    :class="{
+                      'text-health-red font-medium':
+                        store.delayContributorIds.has(row.task.id) &&
+                        isDescriptionHtmlEffectivelyEmpty(row.task.description),
+                    }"
+                    :value="row.task.title"
+                    @input="
+                      (e) =>
+                        store.patch((d) => {
+                          const t = d.tasks.find((x) => x.id === row.task.id)
+                          if (t) t.title = (e.target as HTMLInputElement).value
+                        })
+                    "
+                  />
+                </template>
+                <template v-else-if="c === 'ownerId'">
+                  <select
+                    :data-row="r"
+                    :data-col="ci"
+                    class="w-full max-w-[8rem] rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm shadow-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-400/20"
+                    :value="row.task.ownerId ?? ''"
+                    @change="
+                      (e) =>
+                        store.patch((d) => {
+                          const t = d.tasks.find((x) => x.id === row.task.id)
+                          if (t) {
+                            const v = (e.target as HTMLSelectElement).value
+                            t.ownerId = v === '' ? null : v
+                          }
+                        })
+                    "
+                  >
+                    <option value="">—</option>
+                    <option v-for="p in people" :key="p.id" :value="p.id">{{ p.name }}</option>
+                  </select>
+                </template>
+                <template v-else-if="c === 'status'">
+                  <select
+                    :data-row="r"
+                    :data-col="ci"
+                    class="w-full max-w-[9rem] rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm shadow-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-400/20"
+                    :value="row.task.status"
+                    @change="
+                      (e) =>
+                        store.patch((d) => {
+                          const t = d.tasks.find((x) => x.id === row.task.id)
+                          if (!t) return
+                          t.status = (e.target as HTMLSelectElement).value as TaskStatus
+                          if (t.status !== 'blocked') t.blockedNote = null
+                          else if (!t.blockedNote) t.blockedNote = 'Blocked'
+                        })
+                    "
+                  >
+                    <option v-for="s in statuses" :key="s" :value="s">{{ s }}</option>
+                  </select>
+                </template>
+                <template v-else-if="c === 'completionPercent'">
+                  <input
+                    :data-row="r"
+                    :data-col="ci"
+                    type="number"
+                    min="0"
+                    max="100"
+                    class="w-[4.5rem] rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm tabular-nums shadow-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-400/20"
+                    :value="row.task.completionPercent"
+                    @change="onTaskCompletionChange(row.task.id, $event)"
+                  />
+                </template>
+                <template v-else-if="c === 'durationDays'">
+                  <input
+                    :data-row="r"
+                    :data-col="ci"
+                    type="number"
+                    min="1"
+                    class="w-16 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm shadow-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-400/20"
+                    :value="row.task.durationDays ?? ''"
+                    @input="
+                      (e) =>
+                        store.patch((d) => {
+                          const t = d.tasks.find((x) => x.id === row.task.id)
+                          if (!t) return
+                          const v = Number((e.target as HTMLInputElement).value)
+                          t.durationDays = Number.isFinite(v) && v > 0 ? v : null
+                        })
+                    "
+                  />
+                </template>
+                <template v-else-if="c === 'es' || c === 'ef'">
+                  <span
+                    :data-row="r"
+                    :data-col="ci"
+                    tabindex="0"
+                    class="inline-block px-2 py-1 text-slate-500 tabular-nums text-xs outline-none focus:ring-2 focus:ring-indigo-400/30 rounded-md bg-slate-50/80"
+                  >
+                    {{ effective(row.task.id)?.[c] ?? '—' }}
+                  </span>
+                </template>
+                <template v-else-if="c === 'dependencies'">
+                  <input
+                    :data-row="r"
+                    :data-col="ci"
+                    class="w-full min-w-[10rem] rounded-lg border border-slate-200 bg-slate-50/90 px-2 py-1.5 text-xs font-mono text-slate-700 shadow-sm focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400/20"
+                    :value="depInputValue(row.task.id, row.task.dependencies)"
+                    placeholder="task:id, bucket:id, or bare id"
+                    title="Comma-separated. Bare id = task predecessor. Saves when you leave the field."
+                    @focus="onDepFieldFocus(row.task.id, row.task.dependencies)"
+                    @input="onDepFieldInput(row.task.id, ($event.target as HTMLInputElement).value)"
+                    @blur="commitDepsField(row.task.id)"
+                  />
+                </template>
+                <template v-else-if="c === 'description'">
+                  <TaskDescriptionCell
+                    :html="row.task.description"
+                    :data-row="r"
+                    :data-col="ci"
+                    :warn="
+                      store.delayContributorIds.has(row.task.id) &&
+                      isDescriptionHtmlEffectivelyEmpty(row.task.description)
+                    "
+                    @edit="
+                      openDescriptionDialog(
+                        row.task.id,
+                        row.task.title || row.task.id,
+                        row.task.description,
+                      )
+                    "
+                  />
+                </template>
+              </template>
+            </td>
+            <td class="w-12 px-1 py-2 align-top text-center">
+              <button
+                type="button"
+                data-menu-trigger
+                class="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-xl font-bold leading-none text-slate-500 shadow-sm transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-800"
+                :aria-expanded="menuState?.row === r"
+                aria-haspopup="true"
+                aria-label="Row actions"
+                title="Row actions"
+                @click.stop="toggleRowMenu(r, $event)"
+              >
+                …
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <Teleport to="body">
+      <div
+        v-if="menuState"
+        ref="menuPanelRef"
+        role="menu"
+        aria-label="Row actions"
+        class="rounded-xl border border-slate-200/90 bg-white py-1 text-left text-sm text-slate-700 shadow-xl shadow-slate-900/15 ring-1 ring-slate-900/5"
+        :style="menuPanelStyle"
+        @mousedown.stop
+      >
+        <button
+          v-if="menuTargetRow?.kind === 'bucket'"
+          type="button"
+          role="menuitem"
+          class="block w-full px-3 py-2 text-left hover:bg-indigo-50 hover:text-indigo-900"
+          @click="menuAddTask"
+        >
+          Add task to this bucket
+        </button>
+        <button
+          v-if="menuTargetRow?.kind === 'bucket'"
+          type="button"
+          role="menuitem"
+          class="block w-full px-3 py-2 text-left hover:bg-indigo-50 hover:text-indigo-900"
+          @click="menuAddSiblingBucketBelow"
+        >
+          Add sibling bucket below
+        </button>
+        <button
+          v-if="menuTargetRow?.kind === 'task'"
+          type="button"
+          role="menuitem"
+          class="block w-full px-3 py-2 text-left hover:bg-indigo-50 hover:text-indigo-900"
+          @click="menuAddTask"
+        >
+          Add task after this one
+        </button>
+        <div class="my-1 border-t border-slate-100" role="separator" />
+        <button
+          type="button"
+          role="menuitem"
+          class="block w-full px-3 py-2 text-left text-red-700 hover:bg-red-50"
+          @click="menuRemoveRow"
+        >
+          <template v-if="menuTargetRow?.kind === 'bucket'">Delete bucket and tasks…</template>
+          <template v-else>Delete task…</template>
+        </button>
+      </div>
+    </Teleport>
+    <TaskDescriptionEditDialog
+      v-model:open="descDialogOpen"
+      :task-id="descDialogTaskId ?? ''"
+      :task-title="descDialogTitle"
+      :html="descDialogHtml"
+      @save="onDescriptionDialogSave"
+    />
+  </div>
+</template>
