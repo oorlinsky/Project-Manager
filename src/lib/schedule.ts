@@ -180,7 +180,10 @@ export function computeSchedule(doc: ProjectFile): ScheduleResult {
 
   const predList = new Map<string, string[]>()
   for (const n of nodeList) predList.set(n, [])
-  for (const [u, v] of edges) predList.get(v)!.push(u)
+  for (const [u, v] of edges) {
+    const list = predList.get(v)!
+    if (!list.includes(u)) list.push(u)
+  }
 
   const taskById = new Map(doc.tasks.map((t) => [t.id, t]))
 
@@ -192,6 +195,8 @@ export function computeSchedule(doc: ProjectFile): ScheduleResult {
       if (preds.length === 0) {
         es = 0
       } else {
+        // Multiple predecessors: early start is the latest (max) of all finish-to-start constraints,
+        // i.e. the dependent task starts after whichever predecessor finishes last.
         let m = -Infinity
         for (const p of preds) {
           const pEf = efDay.get(p)
@@ -244,7 +249,10 @@ export function computeSchedule(doc: ProjectFile): ScheduleResult {
 
   const succList = new Map<string, string[]>()
   for (const n of nodeList) succList.set(n, [])
-  for (const [u, v] of edges) succList.get(u)!.push(v)
+  for (const [u, v] of edges) {
+    const list = succList.get(u)!
+    if (!list.includes(v)) list.push(v)
+  }
 
   const revTopo = [...topo].reverse()
   for (let iter = 0; iter < nodeList.length + 5; iter++) {

@@ -246,16 +246,33 @@ function parseDeps(taskId: string, raw: string) {
     .map((s) => s.trim())
     .filter(Boolean)
   const deps: Dependency[] = []
+  const seen = new Set<string>()
+  let warnedSelf = false
   for (const p of parts) {
     const idx = p.indexOf(':')
+    let type: 'task' | 'bucket'
+    let id: string
     if (idx < 1) {
-      if (p) deps.push({ predecessorType: 'task', predecessorId: p })
+      if (!p) continue
+      type = 'task'
+      id = p
+    } else {
+      const t = p.slice(0, idx).trim()
+      id = p.slice(idx + 1).trim()
+      if (t !== 'task' && t !== 'bucket') continue
+      if (!id) continue
+      type = t as 'task' | 'bucket'
+    }
+    if (type === 'task' && id === taskId) {
+      if (!warnedSelf) {
+        window.alert('A task cannot depend on itself; that entry was skipped.')
+        warnedSelf = true
+      }
       continue
     }
-    const type = p.slice(0, idx).trim()
-    const id = p.slice(idx + 1).trim()
-    if (type !== 'task' && type !== 'bucket') continue
-    if (!id) continue
+    const key = `${type}:${id}`
+    if (seen.has(key)) continue
+    seen.add(key)
     deps.push({ predecessorType: type, predecessorId: id })
   }
   store.patch((d) => {
@@ -921,8 +938,8 @@ function rowCellClass(row: DisplayRow, ci: number): string {
                     :data-col="ci"
                     class="w-full min-w-[10rem] rounded-lg border border-slate-200 bg-slate-50/90 px-2 py-1.5 text-xs font-mono text-slate-700 shadow-sm focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400/20"
                     :value="depInputValue(row.task.id, row.task.dependencies)"
-                    placeholder="task:id, bucket:id, or bare id"
-                    title="Comma-separated. Bare id = task predecessor. Saves when you leave the field."
+                    placeholder="task:a, task:b, bucket:c (comma = AND)"
+                    title="Multiple predecessors: comma-separated list (FS + 1 day). The schedule uses whichever predecessor finishes last — later end dates drive the dependent task start. Bare id = task. Saves on blur."
                     @focus="onDepFieldFocus(row.task.id, row.task.dependencies)"
                     @input="onDepFieldInput(row.task.id, ($event.target as HTMLInputElement).value)"
                     @blur="commitDepsField(row.task.id)"
