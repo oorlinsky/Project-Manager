@@ -1,46 +1,14 @@
 import { min as minDate, parseISO, format, startOfDay, addDays } from 'date-fns'
 import type { ProjectFile, Task } from './schema'
+import {
+  businessIndexToDate,
+  inclusiveBusinessDaysBetween,
+  inclusiveCalendarDaysBetween,
+  manualStartDateToMinScheduleIndex,
+  snapToNextBusinessDay,
+} from './calendarBusiness'
 
 const ISO = (d: Date) => format(d, 'yyyy-MM-dd')
-
-function isWeekendDate(d: Date): boolean {
-  const dow = d.getDay()
-  return dow === 0 || dow === 6
-}
-
-/** First Mon–Fri on or after `d` (calendar day). */
-function snapStartToBusinessDay(d: Date): Date {
-  let x = startOfDay(d)
-  while (isWeekendDate(x)) x = addDays(x, 1)
-  return x
-}
-
-/**
- * Map a CPM day index to a calendar date when indices count business days from `anchor`.
- * Index 0 is `anchor`; each +1 moves to the next weekday.
- */
-function businessIndexToDate(anchor: Date, index: number): Date {
-  let d = startOfDay(anchor)
-  let i = 0
-  while (i < index) {
-    d = addDays(d, 1)
-    if (!isWeekendDate(d)) i++
-  }
-  return d
-}
-
-/** Inclusive count of Mon–Fri days from start through end (both ends inclusive). */
-function inclusiveBusinessDaysBetween(start: Date, end: Date): number {
-  let a = startOfDay(start)
-  const b = startOfDay(end)
-  if (a > b) return 1
-  let n = 0
-  while (a <= b) {
-    if (!isWeekendDate(a)) n++
-    a = addDays(a, 1)
-  }
-  return Math.max(1, n)
-}
 
 export interface ScheduledTask {
   taskId: string
@@ -67,8 +35,7 @@ function taskDurationDays(t: Task, businessOnly: boolean): number {
     const a = parseISO(t.startDate)
     const b = parseISO(t.endDate)
     if (businessOnly) return inclusiveBusinessDaysBetween(a, b)
-    const diff = Math.round((b.getTime() - a.getTime()) / 86400000) + 1
-    return Math.max(1, diff)
+    return inclusiveCalendarDaysBetween(a, b)
   }
   return 1
 }
@@ -153,7 +120,7 @@ function detectCycle(
 export function computeSchedule(doc: ProjectFile): ScheduleResult {
   const businessOnly = doc.project.scheduleBusinessDaysOnly === true
   const calendarOrigin = startOfDay(projectCalendarStart(doc))
-  const scheduleOrigin = businessOnly ? snapStartToBusinessDay(calendarOrigin) : calendarOrigin
+  const scheduleOrigin = businessOnly ? snapToNextBusinessDay(calendarOrigin) : calendarOrigin
 
   const indexToIso = (idx: number) =>
     businessOnly ? ISO(businessIndexToDate(scheduleOrigin, idx)) : ISO(addDays(scheduleOrigin, idx))
@@ -215,6 +182,8 @@ export function computeSchedule(doc: ProjectFile): ScheduleResult {
   for (const n of nodeList) predList.set(n, [])
   for (const [u, v] of edges) predList.get(v)!.push(u)
 
+  const taskById = new Map(doc.tasks.map((t) => [t.id, t]))
+
   for (let iter = 0; iter < nodeList.length + 5; iter++) {
     let changed = false
     for (const n of topo) {
@@ -235,6 +204,17 @@ export function computeSchedule(doc: ProjectFile): ScheduleResult {
           m = Math.max(m, pEf + lag)
         }
         es = m === Infinity || m === -Infinity ? 0 : m
+      }
+      if (!isMilestone.get(n)) {
+        const t = taskById.get(n)
+        if (t?.startDate) {
+          const minIx = manualStartDateToMinScheduleIndex(
+            scheduleOrigin,
+            businessOnly,
+            t.startDate,
+          )
+          if (minIx != null) es = Math.max(es, minIx)
+        }
       }
       const d = duration.get(n) ?? 1
       const ef = es + Math.max(0, d - 1)

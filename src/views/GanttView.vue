@@ -1,11 +1,15 @@
 <script setup lang="ts">
-import { computed, ref, watch, useId } from 'vue'
+import { computed, nextTick, ref, watch, useId } from 'vue'
 import { differenceInCalendarDays, parseISO, format, addDays, startOfDay } from 'date-fns'
 import { useProjectStore } from '@/stores/project'
 import type { ProjectFile } from '@/lib/schema'
 import type { ScheduleResult } from '@/lib/schedule'
+import { isWeekendDate } from '@/lib/calendarBusiness'
+import { downloadGanttAsPng } from '@/lib/exportGanttPng'
 
 const store = useProjectStore()
+const ganttExportRoot = ref<HTMLElement | null>(null)
+const ganttExportBusy = ref(false)
 const markerId = useId().replace(/:/g, '')
 
 const ROW_H = 36
@@ -103,6 +107,25 @@ const rows = computed(() => {
   return buildRows(doc, sch)
 })
 
+/** Auto-size outline pane so long labels are fully visible (up to a cap). */
+const outlinePaneWidthPx = computed(() => {
+  let w = 240
+  for (const r of rows.value) {
+    const est = 64 + r.depth * 14 + r.label.length * 7.4
+    if (est > w) w = est
+  }
+  return Math.min(560, Math.ceil(w))
+})
+
+const completionByTaskId = computed(() => {
+  const m = new Map<string, number>()
+  for (const t of store.doc?.tasks ?? []) {
+    const pct = Number.isFinite(t.completionPercent) ? t.completionPercent : 0
+    m.set(t.id, Math.max(0, Math.min(100, pct)))
+  }
+  return m
+})
+
 const timelineStart = computed(() => {
   const doc = store.doc
   const sch = store.schedule
@@ -146,11 +169,6 @@ const timelineGridStyle = computed(() => ({
     hsl(220 14% 84% / 0.45) ${PX_PER_DAY}px)`,
   backgroundSize: `${timelineWidth.value}px 100%`,
 }))
-
-function isWeekendDate(d: Date): boolean {
-  const dow = d.getDay()
-  return dow === 0 || dow === 6
-}
 
 /** Bucket bar spans earliest task ES through latest task EF in that bucket (scheduled dates). */
 function bucketSpanFromScheduledTasks(
@@ -271,6 +289,11 @@ function isCriticalRow(row: Row): boolean {
   return false
 }
 
+function taskCompletionPercent(row: Row): number {
+  if (row.kind !== 'task' || !row.taskId) return 0
+  return completionByTaskId.value.get(row.taskId) ?? 0
+}
+
 const rowIndexByTaskId = computed(() => {
   const m = new Map<string, number>()
   rows.value.forEach((r, i) => {
@@ -347,6 +370,25 @@ function toggleExpand(id: string) {
   expandedBucketIds.value = n
 }
 
+async function onExportGanttPng() {
+  const doc = store.doc
+  const el = ganttExportRoot.value
+  if (!doc || !el || ganttExportBusy.value) return
+  if (!rows.value.length) {
+    window.alert('Nothing to export in the current Gantt view.')
+    return
+  }
+  ganttExportBusy.value = true
+  try {
+    await nextTick()
+    await downloadGanttAsPng(el, doc.project.name)
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : 'Could not export the Gantt chart.')
+  } finally {
+    ganttExportBusy.value = false
+  }
+}
+
 function dayAtIndex(dayIndex1: number): Date {
   return addDays(timelineStart.value, dayIndex1 - 1)
 }
@@ -357,6 +399,19 @@ function isWeekendColumn(dayIndex1: number): boolean {
 }
 
 const timelineBodyHeight = computed(() => Math.max(0, rows.value.length) * ROW_H)
+
+/** Left edge of the calendar column for “today” (local date), or null if today is outside the visible range. */
+const todayLineLeftPx = computed<number | null>(() => {
+  const sch = store.schedule
+  if (!sch || sch.hasCycle) return null
+  const today = startOfDay(new Date())
+  const ts = startOfDay(timelineStart.value)
+  const te = startOfDay(timelineEnd.value)
+  if (today < ts || today > te) return null
+  return differenceInCalendarDays(today, ts) * PX_PER_DAY
+})
+
+const timelineTotalHeightPx = computed(() => TIMELINE_HEADER_H + timelineBodyHeight.value)
 
 /**
  * Thick black arch on the bucket row only (fits inside ROW_H): spans task date range horizontally.
@@ -418,6 +473,16 @@ const bucketArchPaths = computed(() => {
         />
         Skip weekends (business-day schedule)
       </label>
+      <button
+        v-if="store.doc && !store.schedule?.hasCycle && rows.length > 0"
+        type="button"
+        class="text-sm rounded-md border border-border bg-white px-3 py-1 font-medium text-foreground hover:bg-surface-muted disabled:opacity-50"
+        :disabled="ganttExportBusy"
+        title="Download a PNG image of the outline and timeline (for email)."
+        @click="onExportGanttPng"
+      >
+        {{ ganttExportBusy ? 'Exporting…' : 'Export PNG' }}
+      </button>
       <select
         v-model="ganttMode"
         class="text-sm rounded-md border border-border px-2 py-1 bg-white"
@@ -461,8 +526,11 @@ const bucketArchPaths = computed(() => {
           criticalPath ? 'No tasks on the critical path for this view.' : 'Nothing to show for this view.'
         }}
       </p>
-      <div class="flex flex-1 min-h-0 overflow-auto">
-        <div class="shrink-0 w-52 border-r border-border bg-surface-muted/50 text-sm">
+      <div ref="ganttExportRoot" class="flex flex-1 min-h-0 overflow-hidden">
+        <div
+          class="shrink-0 overflow-x-auto border-r border-border bg-surface-muted/50 text-sm"
+          :style="{ width: outlinePaneWidthPx + 'px' }"
+        >
           <div :style="{ height: ROW_H + 'px' }" class="px-2 flex items-center border-b border-border font-medium text-muted text-xs">
             Outline
           </div>
@@ -481,7 +549,7 @@ const bucketArchPaths = computed(() => {
               {{ expandedBucketIds.has(row.bucketId) ? '▼' : '▶' }}
             </button>
             <span v-else class="w-5 shrink-0" />
-            <span class="truncate" :title="row.label">{{ row.label }}</span>
+            <span class="whitespace-nowrap" :title="row.label">{{ row.label }}</span>
           </div>
         </div>
         <div class="flex-1 min-w-0 overflow-auto relative">
@@ -572,7 +640,7 @@ const bucketArchPaths = computed(() => {
               <div
                 v-for="(bseg, bi) in barSegmentsForRow(row) ?? []"
                 :key="`${row.key}-bar-${bi}`"
-                class="absolute top-1.5 h-7 rounded shadow-sm border"
+                class="absolute top-1.5 h-7 rounded shadow-sm border overflow-hidden"
                 :class="
                   isCriticalRow(row)
                     ? 'bg-red-200 border-red-400'
@@ -582,7 +650,16 @@ const bucketArchPaths = computed(() => {
                   left: bseg.left + 'px',
                   width: bseg.width + 'px',
                 }"
-              />
+              >
+                <div
+                  class="absolute inset-y-0 left-0"
+                  :class="isCriticalRow(row) ? 'bg-red-400/85' : 'bg-accent/60'"
+                  :style="{
+                    width: taskCompletionPercent(row) + '%',
+                    borderRadius: 'inherit',
+                  }"
+                />
+              </div>
             </div>
             <svg
               class="pointer-events-none absolute left-0 z-[4]"
@@ -604,6 +681,24 @@ const bucketArchPaths = computed(() => {
                 stroke-linejoin="round"
               />
             </svg>
+            <div
+              v-if="todayLineLeftPx != null"
+              class="pointer-events-none absolute top-0 z-[6] flex flex-col items-center overflow-visible"
+              :style="{
+                left: todayLineLeftPx + 'px',
+                width: PX_PER_DAY + 'px',
+                height: timelineTotalHeightPx + 'px',
+              }"
+              title="today"
+            >
+              <div
+                class="flex w-full shrink-0 flex-col items-center justify-center text-emerald-700"
+                :style="{ height: TIMELINE_HEADER_H + 'px' }"
+              >
+                <span class="text-[10px] font-bold tracking-wide">today</span>
+              </div>
+              <div class="w-0 flex-1 border-l-2 border-dotted border-emerald-500" aria-hidden="true" />
+            </div>
           </div>
         </div>
       </div>

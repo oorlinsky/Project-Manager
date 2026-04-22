@@ -16,8 +16,79 @@ import {
 import TaskDescriptionCell from '@/components/TaskDescriptionCell.vue'
 import TaskDescriptionEditDialog from '@/components/TaskDescriptionEditDialog.vue'
 import { isDescriptionHtmlEffectivelyEmpty } from '@/lib/descriptionHtml'
+import { normalizeTaskManualDates } from '@/lib/taskManualDates'
+import { applyScheduleCascadeToSuccessors } from '@/lib/scheduleCascade'
+import {
+  buildTasksTableCsv,
+  defaultExportColumnSelection,
+  exportColumnHeader,
+  orderedExportColumns,
+  type TasksTableExportColumnKey,
+} from '@/lib/exportTasksCsv'
+import { buildTasksTableHtmlDocument } from '@/lib/exportTasksHtml'
+import { downloadBlob } from '@/lib/persistence'
 
 const store = useProjectStore()
+
+const EXPORT_COL_CHOICES: TasksTableExportColumnKey[] = [
+  'bucket',
+  ...TASKS_TABLE_COLUMN_KEYS,
+]
+
+const exportSelectedCols = ref<Set<TasksTableExportColumnKey>>(defaultExportColumnSelection())
+
+function isExportColSelected(c: TasksTableExportColumnKey): boolean {
+  return exportSelectedCols.value.has(c)
+}
+
+function toggleExportCol(c: TasksTableExportColumnKey, ev: Event) {
+  const checked = (ev.target as HTMLInputElement).checked
+  const next = new Set(exportSelectedCols.value)
+  if (checked) next.add(c)
+  else next.delete(c)
+  exportSelectedCols.value = next
+}
+
+function selectAllExportCols() {
+  exportSelectedCols.value = defaultExportColumnSelection()
+}
+
+function clearExportCols() {
+  exportSelectedCols.value = new Set()
+}
+
+function sanitizeProjectFilename(name: string): string {
+  return (name || 'project').replace(/[^\w\-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'project'
+}
+
+function downloadTableCsv() {
+  const doc = store.doc
+  if (!doc) return
+  const cols = exportSelectedCols.value
+  if (orderedExportColumns(cols).length === 0) {
+    window.alert('Choose at least one column to export.')
+    return
+  }
+  const csv = buildTasksTableCsv(doc, store.schedule, cols, ownerFilterKey.value)
+  const stamp = new Date().toISOString().slice(0, 10)
+  downloadBlob(`${sanitizeProjectFilename(doc.project.name)}-tasks-${stamp}.csv`, new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+}
+
+function downloadTableHtml() {
+  const doc = store.doc
+  if (!doc) return
+  const cols = exportSelectedCols.value
+  if (orderedExportColumns(cols).length === 0) {
+    window.alert('Choose at least one column to export.')
+    return
+  }
+  const html = buildTasksTableHtmlDocument(doc, store.schedule, cols, ownerFilterKey.value)
+  const stamp = new Date().toISOString().slice(0, 10)
+  downloadBlob(
+    `${sanitizeProjectFilename(doc.project.name)}-tasks-${stamp}.html`,
+    new Blob([html], { type: 'text/html;charset=utf-8' }),
+  )
+}
 
 const descDialogOpen = ref(false)
 const descDialogTaskId = ref<string | null>(null)
@@ -129,9 +200,9 @@ function colLabel(c: AllCol): string {
     case 'durationDays':
       return 'Days'
     case 'es':
-      return 'Start'
+      return 'Start date'
     case 'ef':
-      return 'End'
+      return 'End date'
     case 'dependencies':
       return 'Deps'
     case 'description':
@@ -197,6 +268,31 @@ function effective(taskId: string): { es: string; ef: string } | null {
   const s = schedule.value?.tasks.get(taskId)
   if (!s) return null
   return { es: s.es, ef: s.ef }
+}
+
+function dateFieldTitle(taskId: string): string {
+  const sch = effective(taskId)
+  const sched = sch ? `${sch.es} → ${sch.ef}` : '—'
+  const d = store.doc
+  const snap =
+    d?.project.scheduleBusinessDaysOnly === true
+      ? 'Weekends move to the next weekday. '
+      : ''
+  return `CPM schedule: ${sched}. ${snap}With both start and end set, duration (Days) is computed from this range.`
+}
+
+function commitTaskManualDate(taskId: string, field: 'start' | 'end', raw: string) {
+  const v = raw.trim() === '' ? null : raw.trim()
+  store.patch((d) => {
+    const task = d.tasks.find((x) => x.id === taskId)
+    if (!task) return
+    const updates = field === 'start' ? { startDate: v } : { endDate: v }
+    const next = normalizeTaskManualDates(d, task, updates)
+    task.startDate = next.startDate
+    task.endDate = next.endDate
+    task.durationDays = next.durationDays
+    applyScheduleCascadeToSuccessors(d, taskId)
+  })
 }
 
 function lastTaskInBucket(bucketId: string): Task | null {
@@ -501,6 +597,70 @@ function rowCellClass(row: DisplayRow, ci: number): string {
         <summary
           class="cursor-pointer list-none rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 shadow-sm hover:bg-slate-50 [&::-webkit-details-marker]:hidden"
         >
+          Export table
+        </summary>
+        <div
+          class="absolute right-0 mt-1 w-[min(22rem,calc(100vw-2rem))] max-h-[min(70vh,28rem)] overflow-y-auto rounded-xl border border-slate-200/90 bg-white py-2 text-slate-800 shadow-lg ring-1 ring-slate-900/5"
+          @mousedown.stop
+        >
+          <p class="border-b border-slate-100 px-3 pb-2 text-xs font-medium text-slate-500">
+            Pick columns for both exports. CSV is plain text; HTML is a simple black-bordered table
+            (bucket titles + tasks), title “{name} plan”, summary workdays + projected delivery. Current
+            owner filter applies.
+          </p>
+          <div class="flex flex-wrap gap-2 border-b border-slate-100 px-3 py-2">
+            <button
+              type="button"
+              class="rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              @click="selectAllExportCols"
+            >
+              Select all
+            </button>
+            <button
+              type="button"
+              class="rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              @click="clearExportCols"
+            >
+              Clear
+            </button>
+          </div>
+          <label
+            v-for="c in EXPORT_COL_CHOICES"
+            :key="'ex-' + c"
+            class="flex cursor-pointer items-center gap-2 px-3 py-1.5 hover:bg-slate-50"
+          >
+            <input
+              type="checkbox"
+              class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500/30"
+              :checked="isExportColSelected(c)"
+              @change="toggleExportCol(c, $event)"
+            />
+            <span>{{ exportColumnHeader(c) }}</span>
+          </label>
+          <div class="border-t border-slate-100 px-3 pt-2 flex flex-col gap-2">
+            <button
+              type="button"
+              class="w-full rounded-lg bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-40"
+              :disabled="orderedExportColumns(exportSelectedCols).length === 0"
+              @click="downloadTableCsv"
+            >
+              Download CSV
+            </button>
+            <button
+              type="button"
+              class="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40"
+              :disabled="orderedExportColumns(exportSelectedCols).length === 0"
+              @click="downloadTableHtml"
+            >
+              Download HTML
+            </button>
+          </div>
+        </div>
+      </details>
+        <details v-if="store.doc" class="relative z-20 text-sm" @click.stop>
+        <summary
+          class="cursor-pointer list-none rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 shadow-sm hover:bg-slate-50 [&::-webkit-details-marker]:hidden"
+        >
           Columns
         </summary>
         <div
@@ -734,14 +894,26 @@ function rowCellClass(row: DisplayRow, ci: number): string {
                   />
                 </template>
                 <template v-else-if="c === 'es' || c === 'ef'">
-                  <span
-                    :data-row="r"
-                    :data-col="ci"
-                    tabindex="0"
-                    class="inline-block px-2 py-1 text-slate-500 tabular-nums text-xs outline-none focus:ring-2 focus:ring-indigo-400/30 rounded-md bg-slate-50/80"
-                  >
-                    {{ effective(row.task.id)?.[c] ?? '—' }}
-                  </span>
+                  <div class="flex min-w-[10.5rem] flex-col gap-0.5">
+                    <input
+                      type="date"
+                      :data-row="r"
+                      :data-col="ci"
+                      class="w-full rounded-lg border border-slate-200 bg-white px-1.5 py-1 text-xs tabular-nums text-slate-800 shadow-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-400/20"
+                      :value="c === 'es' ? (row.task.startDate ?? '') : (row.task.endDate ?? '')"
+                      :title="dateFieldTitle(row.task.id)"
+                      @change="
+                        commitTaskManualDate(
+                          row.task.id,
+                          c === 'es' ? 'start' : 'end',
+                          ($event.target as HTMLInputElement).value,
+                        )
+                      "
+                    />
+                    <span class="px-0.5 text-[10px] leading-tight text-slate-400 tabular-nums">
+                      CPM: {{ effective(row.task.id)?.[c] ?? '—' }}
+                    </span>
+                  </div>
                 </template>
                 <template v-else-if="c === 'dependencies'">
                   <input

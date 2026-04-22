@@ -34,8 +34,8 @@ function tryRemovePerson(personId: string) {
     <NewProjectDialog v-model:open="newProjectOpen" @confirm="onNewProjectConfirm" />
     <h2 class="text-2xl font-semibold text-foreground">Welcome</h2>
     <p class="text-muted leading-relaxed">
-      Local-first project manager: tasks, buckets, dependencies, Gantt, board, and reports. Data
-      lives in <code class="text-sm bg-surface-muted px-1 rounded">project.json</code> inside a
+      Local-first project manager: tasks, buckets, dependencies, Gantt, board, and project
+      configuration. Data lives in <code class="text-sm bg-surface-muted px-1 rounded">project.json</code> inside a
       folder you choose.
     </p>
     <div class="flex flex-wrap gap-3">

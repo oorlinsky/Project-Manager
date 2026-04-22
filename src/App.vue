@@ -71,7 +71,7 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKey))
               ['/table', 'Table'],
               ['/board', 'Board'],
               ['/gantt', 'Gantt'],
-              ['/reports', 'Reports'],
+              ['/configuration', 'Configuration'],
               ['/insights', 'Insights'],
             ] as const"
             :key="l[0]"

@@ -24,9 +24,13 @@ const router = createRouter({
       component: () => import('@/views/GanttView.vue'),
     },
     {
-      path: '/reports',
-      name: 'reports',
+      path: '/configuration',
+      name: 'configuration',
       component: () => import('@/views/ReportsView.vue'),
+    },
+    {
+      path: '/reports',
+      redirect: '/configuration',
     },
     {
       path: '/insights',

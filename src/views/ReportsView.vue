@@ -1,31 +1,8 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref } from 'vue'
 import { useProjectStore } from '@/stores/project'
-import { buildPastDueReport } from '@/lib/reports'
-import { computeHealth, healthSummary } from '@/lib/health'
 
 const store = useProjectStore()
-const copied = ref(false)
-
-const pastDueText = computed(() => {
-  if (!store.doc || !store.schedule || store.schedule.hasCycle) return ''
-  return buildPastDueReport(store.doc, store.schedule)
-})
-
-const healthText = computed(() => {
-  if (!store.doc || !store.schedule) return ''
-  const h = store.health ?? computeHealth(store.doc, store.schedule)
-  return healthSummary(store.doc, store.schedule, h)
-})
-
-async function copyPastDue() {
-  if (!pastDueText.value) return
-  await navigator.clipboard.writeText(pastDueText.value)
-  copied.value = true
-  setTimeout(() => {
-    copied.value = false
-  }, 2000)
-}
 
 const shiftDays = ref(1)
 
@@ -41,7 +18,7 @@ function align() {
 
 <template>
   <div class="p-4 max-w-4xl space-y-8">
-    <h2 class="text-xl font-semibold">Reports & project tools</h2>
+    <h2 class="text-xl font-semibold">Configuration</h2>
 
     <section v-if="store.doc" class="space-y-2">
       <h3 class="font-medium">Project</h3>
@@ -119,28 +96,6 @@ function align() {
           Align finish to target
         </button>
       </div>
-    </section>
-
-    <section class="space-y-2">
-      <div class="flex items-center justify-between gap-2">
-        <h3 class="font-medium">Past-due report</h3>
-        <button
-          type="button"
-          class="text-sm px-3 py-1.5 rounded-md bg-accent text-white disabled:opacity-40"
-          :disabled="!pastDueText"
-          @click="copyPastDue"
-        >
-          {{ copied ? 'Copied' : 'Copy to clipboard' }}
-        </button>
-      </div>
-      <pre
-        class="text-xs bg-surface-muted border border-border rounded-lg p-3 overflow-auto max-h-64 whitespace-pre-wrap"
-      >{{ pastDueText || '—' }}</pre>
-    </section>
-
-    <section class="space-y-2">
-      <h3 class="font-medium">Health summary</h3>
-      <pre class="text-xs bg-surface-muted border border-border rounded-lg p-3 whitespace-pre-wrap">{{ healthText || '—' }}</pre>
     </section>
   </div>
 </template>
