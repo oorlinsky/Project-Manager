@@ -12,6 +12,20 @@ function stripHtml(html: string): string {
   return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
 }
 
+/** Plain text for the Notes column: newest note only, or full history (chronological) for export. */
+export function formatTaskNotesForExport(task: Task, mode: 'latest' | 'all'): string {
+  const notes = task.notes ?? []
+  if (notes.length === 0) return ''
+  if (mode === 'latest') {
+    const sorted = [...notes].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    return sorted[0]?.body ?? ''
+  }
+  return [...notes]
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .map((n) => `${n.createdAt}\n${n.body}`)
+    .join('\n\n')
+}
+
 function ownerName(doc: ProjectFile, ownerId: string | null): string {
   if (!ownerId) return ''
   return doc.people.find((p) => p.id === ownerId)?.name ?? ownerId
@@ -40,6 +54,8 @@ export function exportColumnHeader(key: TasksTableExportColumnKey): string {
       return 'Dependencies'
     case 'description':
       return 'Description'
+    case 'notes':
+      return 'Notes'
   }
 }
 
@@ -77,6 +93,8 @@ export function taskExportValue(
       return descriptionMode === 'strip'
         ? stripHtml(task.description ?? '')
         : (task.description ?? '')
+    case 'notes':
+      return formatTaskNotesForExport(task, 'latest')
     default:
       return ''
   }
@@ -128,6 +146,7 @@ export function buildTasksTableCsv(
   sch: ScheduleResult | null,
   selectedColumns: Set<TasksTableExportColumnKey>,
   ownerFilterKey: string,
+  exportNotesMode: 'latest' | 'all' = 'latest',
 ): string {
   const cols = orderedExportColumns(selectedColumns)
   if (!cols.length) return ''
@@ -144,6 +163,8 @@ export function buildTasksTableCsv(
         else cells.push('')
       } else {
         if (c === 'bucket') cells.push(escapeCsvCell(row.bucketName))
+        else if (c === 'notes')
+          cells.push(escapeCsvCell(formatTaskNotesForExport(row.task, exportNotesMode)))
         else cells.push(escapeCsvCell(taskExportValue(doc, sch, row.task, c, 'strip')))
       }
     }

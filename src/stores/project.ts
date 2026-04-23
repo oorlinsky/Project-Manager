@@ -103,6 +103,7 @@ function newTaskPayload(d: ProjectFile, bucketId: string): Task {
     startDate: null,
     endDate: null,
     dependencies: [],
+    notes: [],
   }
 }
 

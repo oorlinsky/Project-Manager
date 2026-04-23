@@ -8,6 +8,7 @@ import {
 import {
   buildTasksTableExportRows,
   exportColumnHeader,
+  formatTaskNotesForExport,
   orderedExportColumns,
   taskExportValue,
   type TasksTableExportColumnKey,
@@ -61,12 +62,21 @@ function taskCellHtml(
   sch: ScheduleResult | null,
   task: Task,
   col: TasksTableColumnKey,
+  notesExportMode: 'latest' | 'all',
 ): string {
   if (col === 'description') {
     const raw = taskExportValue(doc, sch, task, col, 'raw')
     const safe = sanitizeRichHtml(raw)
     if (!safe.trim()) return '—'
     return `<div class="desc">${safe}</div>`
+  }
+  if (col === 'notes') {
+    const text = formatTaskNotesForExport(task, notesExportMode)
+    if (!text.trim()) return '—'
+    if (notesExportMode === 'all') {
+      return `<div class="notes-all">${escapeHtml(text).replace(/\n/g, '<br />')}</div>`
+    }
+    return escapeHtml(text)
   }
   const t = taskExportValue(doc, sch, task, col, 'strip')
   return t === '' ? '—' : escapeHtml(t)
@@ -78,13 +88,14 @@ function taskRowCells(
   cols: TasksTableExportColumnKey[],
   task: Task,
   bucketName: string,
+  notesExportMode: 'latest' | 'all',
 ): string {
   return cols
     .map((c) => {
       if (c === 'bucket') {
         return `<td>${escapeHtml(bucketName)}</td>`
       }
-      return `<td>${taskCellHtml(doc, sch, task, c)}</td>`
+      return `<td>${taskCellHtml(doc, sch, task, c, notesExportMode)}</td>`
     })
     .join('')
 }
@@ -139,6 +150,7 @@ table.plan .desc ul, table.plan .desc ol { margin: 0.25em 0; padding-left: 1.25r
 table.plan .desc strong { font-weight: 700; }
 table.plan .desc em { font-style: italic; }
 table.plan .desc u { text-decoration: underline; }
+table.plan .notes-all { font-size: 13px; white-space: normal; }
 `
 
 /**
@@ -149,6 +161,7 @@ export function buildTasksTableHtmlDocument(
   sch: ScheduleResult | null,
   selectedColumns: Set<TasksTableExportColumnKey>,
   ownerFilterKey: string,
+  exportNotesMode: 'latest' | 'all' = 'latest',
 ): string {
   const cols = orderedExportColumns(selectedColumns)
   if (!cols.length) return ''
@@ -176,7 +189,7 @@ export function buildTasksTableHtmlDocument(
       continue
     }
     body.push(
-      `<tr class="task">${taskRowCells(doc, sch, cols, row.task, row.bucketName)}</tr>`,
+      `<tr class="task">${taskRowCells(doc, sch, cols, row.task, row.bucketName, exportNotesMode)}</tr>`,
     )
   }
 

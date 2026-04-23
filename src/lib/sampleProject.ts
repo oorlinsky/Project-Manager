@@ -34,6 +34,7 @@ export function createEmptyProject(name = 'New project'): ProjectFile {
         startDate: null,
         endDate: null,
         dependencies: [],
+        notes: [],
       },
     ],
     ui: {

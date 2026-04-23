@@ -15,14 +15,18 @@ import {
 } from '@/lib/schema'
 import TaskDescriptionCell from '@/components/TaskDescriptionCell.vue'
 import TaskDescriptionEditDialog from '@/components/TaskDescriptionEditDialog.vue'
+import TaskNotesModal from '@/components/TaskNotesModal.vue'
+import { createId } from '@/lib/ids'
 import { isDescriptionHtmlEffectivelyEmpty } from '@/lib/descriptionHtml'
 import { normalizeTaskManualDates } from '@/lib/taskManualDates'
+import { formatTaskDependencies, parseTaskDependenciesFromRaw } from '@/lib/taskDependencies'
 import { applyScheduleCascadeToSuccessors } from '@/lib/scheduleCascade'
 import {
   buildTasksTableCsv,
   defaultExportColumnSelection,
   exportColumnHeader,
   orderedExportColumns,
+  formatTaskNotesForExport,
   type TasksTableExportColumnKey,
 } from '@/lib/exportTasksCsv'
 import { buildTasksTableHtmlDocument } from '@/lib/exportTasksHtml'
@@ -36,6 +40,7 @@ const EXPORT_COL_CHOICES: TasksTableExportColumnKey[] = [
 ]
 
 const exportSelectedCols = ref<Set<TasksTableExportColumnKey>>(defaultExportColumnSelection())
+const exportNotesMode = ref<'latest' | 'all'>('latest')
 
 function isExportColSelected(c: TasksTableExportColumnKey): boolean {
   return exportSelectedCols.value.has(c)
@@ -69,7 +74,13 @@ function downloadTableCsv() {
     window.alert('Choose at least one column to export.')
     return
   }
-  const csv = buildTasksTableCsv(doc, store.schedule, cols, ownerFilterKey.value)
+  const csv = buildTasksTableCsv(
+    doc,
+    store.schedule,
+    cols,
+    ownerFilterKey.value,
+    exportNotesMode.value,
+  )
   const stamp = new Date().toISOString().slice(0, 10)
   downloadBlob(`${sanitizeProjectFilename(doc.project.name)}-tasks-${stamp}.csv`, new Blob([csv], { type: 'text/csv;charset=utf-8' }))
 }
@@ -82,7 +93,13 @@ function downloadTableHtml() {
     window.alert('Choose at least one column to export.')
     return
   }
-  const html = buildTasksTableHtmlDocument(doc, store.schedule, cols, ownerFilterKey.value)
+  const html = buildTasksTableHtmlDocument(
+    doc,
+    store.schedule,
+    cols,
+    ownerFilterKey.value,
+    exportNotesMode.value,
+  )
   const stamp = new Date().toISOString().slice(0, 10)
   downloadBlob(
     `${sanitizeProjectFilename(doc.project.name)}-tasks-${stamp}.html`,
@@ -109,6 +126,48 @@ function onDescriptionDialogSave(html: string) {
     const t = d.tasks.find((x) => x.id === id)
     if (t) t.description = html
   })
+}
+
+const notesDialogOpen = ref(false)
+const notesDialogTaskId = ref<string | null>(null)
+const notesDialogTitle = ref('')
+
+function openNotesDialog(task: Task) {
+  notesDialogTaskId.value = task.id
+  notesDialogTitle.value = task.title || task.id
+  notesDialogOpen.value = true
+}
+
+function latestNotePreview(task: Task): string {
+  return formatTaskNotesForExport(task, 'latest').trim()
+}
+
+const noteQuickDraft = ref<Record<string, string>>({})
+
+function noteQuickValue(taskId: string): string {
+  return noteQuickDraft.value[taskId] ?? ''
+}
+
+function setNoteQuick(taskId: string, v: string) {
+  noteQuickDraft.value = { ...noteQuickDraft.value, [taskId]: v }
+}
+
+function commitQuickNote(taskId: string) {
+  const text = (noteQuickDraft.value[taskId] ?? '').trim()
+  if (!text) return
+  store.patch((d) => {
+    const t = d.tasks.find((x) => x.id === taskId)
+    if (!t) return
+    if (!t.notes) t.notes = []
+    t.notes.push({
+      id: createId('note'),
+      createdAt: new Date().toISOString(),
+      body: text,
+    })
+  })
+  const next = { ...noteQuickDraft.value }
+  delete next[taskId]
+  noteQuickDraft.value = next
 }
 
 const ALL_COLS = TASKS_TABLE_COLUMN_KEYS
@@ -207,11 +266,13 @@ function colLabel(c: AllCol): string {
       return 'Deps'
     case 'description':
       return 'Description'
+    case 'notes':
+      return 'Notes'
   }
 }
 
 function formatDeps(deps: Dependency[]): string {
-  return deps.map((d) => `${d.predecessorType}:${d.predecessorId}`).join(', ')
+  return formatTaskDependencies(deps)
 }
 
 /** In-progress text while the deps cell is focused (avoids :value resets wiping typing). */
@@ -239,42 +300,8 @@ function commitDepsField(taskId: string) {
   depDraft.value = next
 }
 
-/** Parses comma-separated deps: `task:id`, `bucket:id`, or bare `id` (treated as task). */
 function parseDeps(taskId: string, raw: string) {
-  const parts = raw
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean)
-  const deps: Dependency[] = []
-  const seen = new Set<string>()
-  let warnedSelf = false
-  for (const p of parts) {
-    const idx = p.indexOf(':')
-    let type: 'task' | 'bucket'
-    let id: string
-    if (idx < 1) {
-      if (!p) continue
-      type = 'task'
-      id = p
-    } else {
-      const t = p.slice(0, idx).trim()
-      id = p.slice(idx + 1).trim()
-      if (t !== 'task' && t !== 'bucket') continue
-      if (!id) continue
-      type = t as 'task' | 'bucket'
-    }
-    if (type === 'task' && id === taskId) {
-      if (!warnedSelf) {
-        window.alert('A task cannot depend on itself; that entry was skipped.')
-        warnedSelf = true
-      }
-      continue
-    }
-    const key = `${type}:${id}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    deps.push({ predecessorType: type, predecessorId: id })
-  }
+  const deps = parseTaskDependenciesFromRaw(taskId, raw)
   store.patch((d) => {
     const t = d.tasks.find((x) => x.id === taskId)
     if (t) t.dependencies = deps
@@ -654,6 +681,30 @@ function rowCellClass(row: DisplayRow, ci: number): string {
             />
             <span>{{ exportColumnHeader(c) }}</span>
           </label>
+          <div
+            v-if="isExportColSelected('notes')"
+            class="border-t border-slate-100 px-3 py-2 text-xs text-slate-600"
+          >
+            <p class="mb-1.5 font-medium text-slate-500">Notes in export</p>
+            <label class="flex cursor-pointer items-center gap-2 py-0.5 hover:bg-slate-50 rounded px-0.5 -mx-0.5">
+              <input
+                v-model="exportNotesMode"
+                type="radio"
+                value="latest"
+                class="border-slate-300 text-indigo-600 focus:ring-indigo-500/30"
+              />
+              <span>Latest note only</span>
+            </label>
+            <label class="flex cursor-pointer items-center gap-2 py-0.5 hover:bg-slate-50 rounded px-0.5 -mx-0.5">
+              <input
+                v-model="exportNotesMode"
+                type="radio"
+                value="all"
+                class="border-slate-300 text-indigo-600 focus:ring-indigo-500/30"
+              />
+              <span>All notes (multiline in one cell)</span>
+            </label>
+          </div>
           <div class="border-t border-slate-100 px-3 pt-2 flex flex-col gap-2">
             <button
               type="button"
@@ -963,6 +1014,37 @@ function rowCellClass(row: DisplayRow, ci: number): string {
                     "
                   />
                 </template>
+                <template v-else-if="c === 'notes'">
+                  <div class="flex min-w-[11rem] max-w-[22rem] flex-col gap-1.5">
+                    <p
+                      v-if="latestNotePreview(row.task)"
+                      class="line-clamp-2 text-xs text-slate-700"
+                      :title="latestNotePreview(row.task)"
+                    >
+                      {{ latestNotePreview(row.task) }}
+                    </p>
+                    <p v-else class="text-xs text-slate-400">No notes yet</p>
+                    <div class="flex flex-wrap items-center gap-1">
+                      <input
+                        :data-row="r"
+                        :data-col="ci"
+                        type="text"
+                        class="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs shadow-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-400/20"
+                        :value="noteQuickValue(row.task.id)"
+                        placeholder="Add note…"
+                        @input="setNoteQuick(row.task.id, ($event.target as HTMLInputElement).value)"
+                        @keydown.enter.prevent="commitQuickNote(row.task.id)"
+                      />
+                      <button
+                        type="button"
+                        class="shrink-0 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50"
+                        @click="openNotesDialog(row.task)"
+                      >
+                        Edit notes
+                      </button>
+                    </div>
+                  </div>
+                </template>
               </template>
             </td>
             <td class="w-12 px-1 py-2 align-top text-center">
@@ -1038,6 +1120,11 @@ function rowCellClass(row: DisplayRow, ci: number): string {
       :task-title="descDialogTitle"
       :html="descDialogHtml"
       @save="onDescriptionDialogSave"
+    />
+    <TaskNotesModal
+      v-model:open="notesDialogOpen"
+      :task-id="notesDialogTaskId ?? ''"
+      :task-title="notesDialogTitle"
     />
   </div>
 </template>
