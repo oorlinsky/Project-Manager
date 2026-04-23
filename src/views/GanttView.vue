@@ -289,6 +289,23 @@ function isCriticalRow(row: Row): boolean {
   return false
 }
 
+/** Scheduled early finish is after the project target date (calendar day). */
+function isTaskPastTarget(row: Row): boolean {
+  const doc = store.doc
+  const sch = store.schedule
+  if (!doc?.project.targetDate || !sch || sch.hasCycle) return false
+  if (row.kind !== 'task' || !row.taskId) return false
+  const sc = sch.tasks.get(row.taskId)
+  if (!sc) return false
+  const ef = startOfDay(parseISO(sc.ef))
+  const target = startOfDay(parseISO(doc.project.targetDate))
+  return ef > target
+}
+
+function taskBarIsRed(row: Row): boolean {
+  return isCriticalRow(row) || isTaskPastTarget(row)
+}
+
 function taskCompletionPercent(row: Row): number {
   if (row.kind !== 'task' || !row.taskId) return 0
   return completionByTaskId.value.get(row.taskId) ?? 0
@@ -642,9 +659,7 @@ const bucketArchPaths = computed(() => {
                 :key="`${row.key}-bar-${bi}`"
                 class="absolute top-1.5 h-7 rounded shadow-sm border overflow-hidden"
                 :class="
-                  isCriticalRow(row)
-                    ? 'bg-red-200 border-red-400'
-                    : 'bg-accent/25 border-accent/40'
+                  taskBarIsRed(row) ? 'bg-red-200 border-red-400' : 'bg-accent/25 border-accent/40'
                 "
                 :style="{
                   left: bseg.left + 'px',
@@ -653,7 +668,7 @@ const bucketArchPaths = computed(() => {
               >
                 <div
                   class="absolute inset-y-0 left-0"
-                  :class="isCriticalRow(row) ? 'bg-red-400/85' : 'bg-accent/60'"
+                  :class="taskBarIsRed(row) ? 'bg-red-400/85' : 'bg-accent/60'"
                   :style="{
                     width: taskCompletionPercent(row) + '%',
                     borderRadius: 'inherit',
