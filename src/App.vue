@@ -169,8 +169,8 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKey))
     <p v-if="store.saveError" class="px-4 py-2 text-sm text-health-red bg-red-50 border-b border-red-100">
       {{ store.saveError }}
     </p>
-    <main class="flex-1 overflow-auto">
-      <RouterView :key="store.layoutEpoch" />
+    <main class="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <RouterView :key="store.layoutEpoch" class="min-h-0 flex flex-1 flex-col" />
     </main>
   </div>
 </template>

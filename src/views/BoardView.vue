@@ -3,6 +3,8 @@ import { computed, ref, watch } from 'vue'
 import { useProjectStore } from '@/stores/project'
 import type { Task, TaskStatus } from '@/lib/schema'
 import BoardTaskEditDialog from '@/components/BoardTaskEditDialog.vue'
+import TaskBlockedNotesModal from '@/components/TaskBlockedNotesModal.vue'
+import { latestBlockedNoteBody } from '@/lib/blockedNotes'
 
 const store = useProjectStore()
 
@@ -50,10 +52,19 @@ function setStatus(taskId: string, status: TaskStatus) {
     const t = d.tasks.find((x) => x.id === taskId)
     if (!t || t.status === status) return
     t.status = status
-    if (status !== 'blocked') t.blockedNote = null
-    else if (!t.blockedNote?.trim()) t.blockedNote = 'Blocked'
   })
 }
+
+const blockedModalOpen = ref(false)
+const blockedModalTaskId = ref('')
+const blockedModalTitle = ref('')
+
+watch(blockedModalOpen, (open) => {
+  if (!open) {
+    blockedModalTaskId.value = ''
+    blockedModalTitle.value = ''
+  }
+})
 
 function onDragStart(taskId: string, e: DragEvent) {
   e.dataTransfer?.setData('text/plain', taskId)
@@ -74,7 +85,15 @@ function onColumnDragOver(col: TaskStatus, e: DragEvent) {
 
 function onColumnDrop(col: TaskStatus, e: DragEvent) {
   const id = e.dataTransfer?.getData('text/plain')?.trim()
-  if (!id) return
+  if (!id || !store.doc) return
+  const task = store.doc.tasks.find((x) => x.id === id)
+  if (!task) return
+  if (col === 'blocked' && task.status !== 'blocked') {
+    blockedModalTaskId.value = id
+    blockedModalTitle.value = task.title || id
+    blockedModalOpen.value = true
+    return
+  }
   setStatus(id, col)
 }
 
@@ -84,7 +103,7 @@ watch(editOpen, (open) => {
 </script>
 
 <template>
-  <div class="h-full overflow-auto p-4">
+  <div class="h-full min-h-0 flex-1 overflow-auto p-4">
     <h2 class="mb-4 text-xl font-semibold">Board</h2>
     <p v-if="!store.doc" class="text-muted">Open or create a project first.</p>
     <div v-else class="flex min-h-[24rem] items-start gap-3">
@@ -113,15 +132,22 @@ watch(editOpen, (open) => {
             tabindex="0"
             draggable="true"
             :aria-grabbed="draggingTaskId === t.id"
-            class="group w-full cursor-grab rounded-lg border border-slate-200 bg-white p-3 text-left shadow-sm transition hover:border-indigo-300 hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/50 active:cursor-grabbing"
-            :class="draggingTaskId === t.id ? 'opacity-60 ring-2 ring-indigo-400/30' : ''"
+            class="group w-full cursor-grab rounded-lg border p-3 text-left shadow-sm transition hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/50 active:cursor-grabbing"
+            :class="[
+              t.status === 'blocked'
+                ? 'border-red-300 bg-red-50/70 hover:border-red-400'
+                : t.atRisk
+                  ? 'border-2 border-red-500 bg-red-50/30 hover:border-red-600'
+                  : 'border-slate-200 bg-white hover:border-indigo-300',
+              draggingTaskId === t.id ? 'opacity-60 ring-2 ring-indigo-400/30' : '',
+            ]"
             @click="openTaskEditIfAllowed(t.id)"
             @keydown.enter.prevent="openTaskEditIfAllowed(t.id)"
             @keydown.space.prevent="openTaskEditIfAllowed(t.id)"
             @dragstart="onDragStart(t.id, $event)"
             @dragend="onDragEnd"
           >
-            <div class="font-medium leading-snug text-slate-900 group-hover:text-indigo-950">
+            <div class="min-w-0 font-medium leading-snug text-slate-900 group-hover:text-indigo-950">
               {{ t.title || 'Untitled' }}
             </div>
             <div class="mt-1.5 flex items-center justify-between gap-2 text-xs text-slate-500">
@@ -135,10 +161,10 @@ watch(editOpen, (open) => {
               />
             </div>
             <p
-              v-if="t.status === 'blocked' && t.blockedNote"
-              class="mt-2 line-clamp-2 border-t border-slate-100 pt-2 text-[11px] text-amber-800"
+              v-if="t.status === 'blocked' && latestBlockedNoteBody(t)"
+              class="mt-2 line-clamp-2 border-t border-red-100/80 pt-2 text-[11px] text-red-900"
             >
-              {{ t.blockedNote }}
+              {{ latestBlockedNoteBody(t) }}
             </p>
           </div>
         </div>
@@ -146,5 +172,11 @@ watch(editOpen, (open) => {
     </div>
 
     <BoardTaskEditDialog v-model:open="editOpen" :task-id="editTaskId" />
+    <TaskBlockedNotesModal
+      v-model:open="blockedModalOpen"
+      :task-id="blockedModalTaskId"
+      :task-title="blockedModalTitle"
+      mode="transition"
+    />
   </div>
 </template>

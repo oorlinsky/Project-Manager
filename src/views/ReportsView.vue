@@ -17,7 +17,7 @@ function align() {
 </script>
 
 <template>
-  <div class="p-4 max-w-4xl space-y-8">
+  <div class="max-w-4xl min-h-0 flex-1 space-y-8 overflow-y-auto p-4">
     <h2 class="text-xl font-semibold">Configuration</h2>
 
     <section v-if="store.doc" class="space-y-2">

@@ -1,4 +1,5 @@
 import { parseISO } from 'date-fns'
+import { latestBlockedNoteBody } from './blockedNotes'
 import type { ProjectFile } from './schema'
 import type { ScheduleResult } from './schedule'
 
@@ -23,7 +24,8 @@ export function buildPastDueReport(doc: ProjectFile, schedule: ScheduleResult): 
         `  bucket: ${buckets.get(t.bucketId) ?? t.bucketId}`,
         `  effective end: ${s.ef}`,
         `  status: ${t.status}`,
-        t.blockedNote ? `  blocked note: ${t.blockedNote}` : '',
+        latestBlockedNoteBody(t) ? `  blocked: ${latestBlockedNoteBody(t)}` : '',
+        t.atRisk && t.riskNote?.trim() ? `  at risk: ${t.riskNote.trim()}` : '',
       ]
         .filter(Boolean)
         .join('\n'),

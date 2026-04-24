@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, nextTick, ref, shallowRef } from 'vue'
-import { projectFileSchema, type ProjectFile, type Task } from '@/lib/schema'
+import { parseProjectFile, type ProjectFile, type Task } from '@/lib/schema'
 import { createEmptyProject } from '@/lib/sampleProject'
 import { computeSchedule, type ScheduleResult } from '@/lib/schedule'
 import { computeHealth, type HealthColor } from '@/lib/health'
@@ -97,13 +97,15 @@ function newTaskPayload(d: ProjectFile, bucketId: string): Task {
     ownerId: owner,
     supportedByPersonIds: [],
     status: 'new',
-    blockedNote: null,
+    blockedNotes: [],
     completionPercent: 0,
     durationDays: 1,
     startDate: null,
     endDate: null,
     dependencies: [],
     notes: [],
+    atRisk: false,
+    riskNote: '',
   }
 }
 
@@ -170,7 +172,7 @@ export const useProjectStore = defineStore('project', () => {
   })
 
   function replaceDocument(next: ProjectFile, markDirty = true) {
-    doc.value = touchUpdated(projectFileSchema.parse(next))
+    doc.value = touchUpdated(parseProjectFile(next))
     if (markDirty) dirty.value = true
     queueAutosave()
   }
@@ -189,7 +191,7 @@ export const useProjectStore = defineStore('project', () => {
     if (!dir) return
     try {
       const text = await readProjectJson(dir)
-      const parsed = projectFileSchema.parse(JSON.parse(text))
+      const parsed = parseProjectFile(JSON.parse(text))
       directoryHandle.value = dir
       doc.value = parsed
       dirty.value = false
@@ -203,7 +205,7 @@ export const useProjectStore = defineStore('project', () => {
   }
 
   function importFromJsonText(text: string) {
-    const parsed = projectFileSchema.parse(JSON.parse(text))
+    const parsed = parseProjectFile(JSON.parse(text))
     directoryHandle.value = null
     doc.value = parsed
     dirty.value = true
@@ -261,7 +263,7 @@ export const useProjectStore = defineStore('project', () => {
 
   function patch(mut: (d: ProjectFile) => void) {
     if (!doc.value) return
-    const clone = projectFileSchema.parse(JSON.parse(JSON.stringify(doc.value)))
+    const clone = parseProjectFile(JSON.parse(JSON.stringify(doc.value)))
     mut(clone)
     replaceDocument(clone, true)
   }

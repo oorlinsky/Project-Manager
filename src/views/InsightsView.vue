@@ -69,7 +69,7 @@ async function run() {
 </script>
 
 <template>
-  <div class="p-4 max-w-3xl space-y-4">
+  <div class="max-w-3xl min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
     <h2 class="text-xl font-semibold">Insights (LLM)</h2>
     <p class="text-sm text-muted">
       Sends a structured snapshot to OpenAI. Your key stays in

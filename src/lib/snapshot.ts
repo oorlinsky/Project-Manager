@@ -1,4 +1,5 @@
 import type { ProjectFile } from './schema'
+import { latestBlockedNoteBody } from './blockedNotes'
 import type { ScheduleResult } from './schedule'
 import type { HealthColor } from './health'
 
@@ -17,7 +18,10 @@ export function buildProjectSnapshot(
       bucketId: t.bucketId,
       ownerId: t.ownerId,
       status: t.status,
-      blockedNote: t.blockedNote,
+      blockedNote: latestBlockedNoteBody(t) || null,
+      blockedNotesCount: (t.blockedNotes ?? []).length,
+      atRisk: t.atRisk === true,
+      riskNote: t.riskNote?.trim() ? t.riskNote.trim() : null,
       completionPercent: t.completionPercent,
       durationDays: t.durationDays,
       dependencies: t.dependencies,

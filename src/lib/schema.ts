@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { migrateLegacyBlockedNotes } from './migrateLegacyBlockedNotes'
 
 export const taskStatusSchema = z.enum([
   'new',
@@ -44,7 +45,8 @@ export const taskSchema = z
     ownerId: z.string().nullable(),
     supportedByPersonIds: z.array(z.string()).default([]),
     status: taskStatusSchema,
-    blockedNote: z.string().nullable(),
+    /** Timestamped entries when the task is / was blocked (like `notes`). */
+    blockedNotes: z.array(taskNoteSchema).default([]),
     /** 0–100; at 100 the table sets status to done when raised from below 100. */
     completionPercent: z.number().int().min(0).max(100).default(0),
     durationDays: z.number().int().positive().nullable(),
@@ -52,13 +54,26 @@ export const taskSchema = z
     endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
     dependencies: z.array(dependencySchema).default([]),
     notes: z.array(taskNoteSchema).default([]),
+    /** Flagged as at-risk (requires a non-empty `riskNote`). */
+    atRisk: z.boolean().default(false),
+    riskNote: z.string().default(''),
   })
   .superRefine((task, ctx) => {
-    if (task.status === 'blocked' && (!task.blockedNote || task.blockedNote.trim() === '')) {
+    if (task.status === 'blocked') {
+      const has = (task.blockedNotes ?? []).some((n) => n.body?.trim())
+      if (!has) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'At least one blocked note is required when status is blocked',
+          path: ['blockedNotes'],
+        })
+      }
+    }
+    if (task.atRisk && (!task.riskNote || task.riskNote.trim() === '')) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: 'blockedNote is required when status is blocked',
-        path: ['blockedNote'],
+        message: 'riskNote is required when atRisk is true',
+        path: ['riskNote'],
       })
     }
   })
@@ -89,6 +104,7 @@ export const TASKS_TABLE_COLUMN_KEYS = [
   'dependencies',
   'description',
   'notes',
+  'risk',
 ] as const satisfies readonly [string, ...string[]]
 
 export type TasksTableColumnKey = (typeof TASKS_TABLE_COLUMN_KEYS)[number]
@@ -118,10 +134,23 @@ export type TaskStatus = z.infer<typeof taskStatusSchema>
 export type Dependency = z.infer<typeof dependencySchema>
 export type TaskNote = z.infer<typeof taskNoteSchema>
 
+function cloneProjectJson(data: unknown): unknown {
+  if (data === null || typeof data !== 'object') return data
+  return JSON.parse(JSON.stringify(data)) as unknown
+}
+
 export function parseProjectFile(data: unknown): ProjectFile {
-  return projectFileSchema.parse(data)
+  const prepared = cloneProjectJson(data)
+  migrateLegacyBlockedNotes(prepared)
+  return projectFileSchema.parse(prepared)
 }
 
 export function safeParseProjectFile(data: unknown) {
-  return projectFileSchema.safeParse(data)
+  try {
+    const prepared = cloneProjectJson(data)
+    migrateLegacyBlockedNotes(prepared)
+    return projectFileSchema.safeParse(prepared)
+  } catch {
+    return projectFileSchema.safeParse(data)
+  }
 }

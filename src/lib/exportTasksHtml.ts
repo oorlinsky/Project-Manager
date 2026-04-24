@@ -78,6 +78,13 @@ function taskCellHtml(
     }
     return escapeHtml(text)
   }
+  if (col === 'risk') {
+    const r = taskExportValue(doc, sch, task, 'risk', 'strip')
+    return r === '' ? '—' : escapeHtml(r)
+  }
+  if (col === 'status' && task.status === 'done') {
+    return '<span class="status-done-mark" title="Done">✓</span>'
+  }
   const t = taskExportValue(doc, sch, task, col, 'strip')
   return t === '' ? '—' : escapeHtml(t)
 }
@@ -111,14 +118,51 @@ body {
   color: #000;
   background: #fff;
 }
-h1 { font-size: 1.25rem; font-weight: 700; margin: 0 0 1rem; color: #000; }
-.summary {
-  margin-top: 1.25rem;
-  padding: 0.75rem 0;
-  border-top: 2px solid #000;
-  font-size: 14px;
+h1 { font-size: 1.25rem; font-weight: 700; margin: 0; color: #000; }
+.report-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem 1.25rem;
+  margin-bottom: 0.75rem;
 }
-.summary p { margin: 0.35rem 0; }
+.report-kpis {
+  font-size: 13px;
+  color: #333;
+  line-height: 1.35;
+}
+.report-kpis .sep { margin: 0 0.35rem; color: #666; }
+.overall-completion {
+  margin: 0 0 1rem;
+  max-width: 28rem;
+}
+.overall-completion .overall-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 13px;
+  margin-bottom: 0.35rem;
+}
+.overall-completion .overall-pct {
+  font-weight: 700;
+  color: #166534;
+  tabular-nums;
+}
+.overall-completion .overall-bar-outer {
+  height: 10px;
+  border-radius: 999px;
+  background: #e5e7eb;
+  overflow: hidden;
+  border: 1px solid #d1d5db;
+}
+.overall-completion .overall-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #22c55e, #16a34a);
+  min-width: 0;
+}
 .meta { font-size: 12px; color: #333; margin: 0 0 1rem; }
 table.plan { width: 100%; border-collapse: collapse; color: #000; }
 table.plan thead th {
@@ -144,6 +188,22 @@ table.plan tr.bucket-title td {
 }
 table.plan tr.bucket-title:first-of-type td { padding-top: 0; }
 table.plan tr.task td { font-weight: 400; }
+table.plan tr.task-done td {
+  background-color: #d1fae5;
+}
+table.plan .status-done-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 999px;
+  background: #16a34a;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+}
 table.plan .desc { font-size: 13px; }
 table.plan .desc p { margin: 0.25em 0; }
 table.plan .desc ul, table.plan .desc ol { margin: 0.25em 0; padding-left: 1.25rem; }
@@ -151,10 +211,14 @@ table.plan .desc strong { font-weight: 700; }
 table.plan .desc em { font-style: italic; }
 table.plan .desc u { text-decoration: underline; }
 table.plan .notes-all { font-size: 13px; white-space: normal; }
+table.plan tr.task-at-risk td {
+  border-color: #dc2626;
+  border-width: 2px;
+}
 `
 
 /**
- * Minimal static HTML: `{project name} plan` title, one basic table, bucket blocks, selected columns, summary.
+ * Static HTML: plan title + KPIs + overall completion (workday-weighted: done full days + in-progress by %), table.
  */
 export function buildTasksTableHtmlDocument(
   doc: ProjectFile,
@@ -171,12 +235,24 @@ export function buildTasksTableHtmlDocument(
   const exportedTasks = exportRows.filter((r) => r.kind === 'task').map((r) => r.task)
 
   let totalWorkdays = 0
+  let workCompleteEquivalent = 0
   for (const t of exportedTasks) {
-    totalWorkdays += taskWorkdaysForSummary(sch, t, businessOnly)
+    const wd = taskWorkdaysForSummary(sch, t, businessOnly)
+    totalWorkdays += wd
+    if (t.status === 'done') {
+      workCompleteEquivalent += wd
+    } else if (t.status === 'in-progress') {
+      workCompleteEquivalent += wd * (t.completionPercent / 100)
+    }
   }
 
   const projectedDelivery =
     sch && !sch.hasCycle ? sch.projectFinish : '—'
+
+  const overallPct =
+    totalWorkdays > 0
+      ? Math.round(Math.min(100, (workCompleteEquivalent / totalWorkdays) * 100))
+      : 0
 
   const headerCells = cols.map((c) => `<th>${escapeHtml(exportColumnHeader(c))}</th>`).join('')
   const body: string[] = []
@@ -188,8 +264,13 @@ export function buildTasksTableHtmlDocument(
       )
       continue
     }
+    const riskCls = row.task.atRisk ? ' task-at-risk' : ''
+    const doneCls = row.task.status === 'done' ? ' task-done' : ''
+    const riskTitle = row.task.atRisk
+      ? ` title="${escapeHtml((row.task.riskNote ?? '').trim().replace(/\r?\n/g, ' ') || 'At risk')}"`
+      : ''
     body.push(
-      `<tr class="task">${taskRowCells(doc, sch, cols, row.task, row.bucketName, exportNotesMode)}</tr>`,
+      `<tr class="task${riskCls}${doneCls}"${riskTitle}>${taskRowCells(doc, sch, cols, row.task, row.bucketName, exportNotesMode)}</tr>`,
     )
   }
 
@@ -211,7 +292,23 @@ export function buildTasksTableHtmlDocument(
   <style>${BASIC_CSS}</style>
 </head>
 <body>
-  <h1>${escapeHtml(pageTitle)}</h1>
+  <div class="report-title-row">
+    <h1>${escapeHtml(pageTitle)}</h1>
+    <div class="report-kpis">
+      <strong>Total workdays:</strong> ${totalWorkdays}
+      <span class="sep">·</span>
+      <strong>Projected delivery:</strong> ${escapeHtml(projectedDelivery)}
+    </div>
+  </div>
+  <div class="overall-completion">
+    <div class="overall-row">
+      <span><strong>Overall work complete</strong></span>
+      <span class="overall-pct">${overallPct}%</span>
+    </div>
+    <div class="overall-bar-outer">
+      <div class="overall-bar-fill" style="width: ${overallPct}%"></div>
+    </div>
+  </div>
   <p class="meta">Exported ${escapeHtml(stamp)} · Filter: ${escapeHtml(ownerLabel)}</p>
   <table class="plan" border="1">
     <thead><tr>${headerCells}</tr></thead>
@@ -219,10 +316,6 @@ export function buildTasksTableHtmlDocument(
       ${body.join('\n')}
     </tbody>
   </table>
-  <div class="summary">
-    <p><strong>Total workdays (sum of task durations in this export):</strong> ${totalWorkdays}</p>
-    <p><strong>Projected delivery date:</strong> ${escapeHtml(projectedDelivery)}</p>
-  </div>
 </body>
 </html>`
 }

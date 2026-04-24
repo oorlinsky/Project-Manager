@@ -30,7 +30,7 @@ function tryRemovePerson(personId: string) {
 </script>
 
 <template>
-  <div class="max-w-2xl mx-auto p-8 space-y-6">
+  <div class="mx-auto max-w-2xl min-h-0 flex-1 space-y-6 overflow-y-auto p-8">
     <NewProjectDialog v-model:open="newProjectOpen" @confirm="onNewProjectConfirm" />
     <h2 class="text-2xl font-semibold text-foreground">Welcome</h2>
     <p class="text-muted leading-relaxed">

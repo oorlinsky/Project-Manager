@@ -56,6 +56,8 @@ export function exportColumnHeader(key: TasksTableExportColumnKey): string {
       return 'Description'
     case 'notes':
       return 'Notes'
+    case 'risk':
+      return 'Risk note'
   }
 }
 
@@ -75,6 +77,8 @@ export function taskExportValue(
       return task.id
     case 'title':
       return task.title
+    case 'risk':
+      return task.atRisk ? (task.riskNote?.trim() ?? '') : ''
     case 'ownerId':
       return ownerName(doc, task.ownerId)
     case 'status':

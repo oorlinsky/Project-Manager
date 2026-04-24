@@ -41,6 +41,8 @@ type Row = {
   taskId?: string
   label: string
   depth: number
+  atRisk?: boolean
+  riskNote?: string
 }
 
 function buildRows(doc: ProjectFile, sch: ScheduleResult | null): Row[] {
@@ -92,6 +94,8 @@ function buildRows(doc: ProjectFile, sch: ScheduleResult | null): Row[] {
           taskId: t.id,
           label: t.title,
           depth: 1,
+          atRisk: t.atRisk === true,
+          riskNote: t.riskNote ?? '',
         })
       }
     }
@@ -463,7 +467,7 @@ const bucketArchPaths = computed(() => {
 </script>
 
 <template>
-  <div class="p-4 flex flex-col gap-3 h-full min-h-0">
+  <div class="flex h-full min-h-0 flex-1 flex-col gap-3 p-4">
     <div class="flex flex-wrap items-center gap-3">
       <h2 class="text-xl font-semibold">Gantt</h2>
       <label
@@ -555,6 +559,7 @@ const bucketArchPaths = computed(() => {
             v-for="row in rows"
             :key="row.key"
             class="flex items-center border-b border-border px-2 gap-1"
+            :class="row.kind === 'task' && row.atRisk ? 'border-l-[3px] border-l-red-600 bg-red-50/35' : ''"
             :style="{ height: ROW_H + 'px', paddingLeft: 8 + row.depth * 14 + 'px' }"
           >
             <button
@@ -566,7 +571,7 @@ const bucketArchPaths = computed(() => {
               {{ expandedBucketIds.has(row.bucketId) ? '▼' : '▶' }}
             </button>
             <span v-else class="w-5 shrink-0" />
-            <span class="whitespace-nowrap" :title="row.label">{{ row.label }}</span>
+            <span class="min-w-0 whitespace-nowrap" :title="row.label">{{ row.label }}</span>
           </div>
         </div>
         <div class="flex-1 min-w-0 overflow-auto relative">

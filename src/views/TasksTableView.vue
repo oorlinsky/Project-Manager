@@ -16,6 +16,8 @@ import {
 import TaskDescriptionCell from '@/components/TaskDescriptionCell.vue'
 import TaskDescriptionEditDialog from '@/components/TaskDescriptionEditDialog.vue'
 import TaskNotesModal from '@/components/TaskNotesModal.vue'
+import TaskBlockedNotesModal from '@/components/TaskBlockedNotesModal.vue'
+import TaskRiskModal from '@/components/TaskRiskModal.vue'
 import { createId } from '@/lib/ids'
 import { isDescriptionHtmlEffectivelyEmpty } from '@/lib/descriptionHtml'
 import { normalizeTaskManualDates } from '@/lib/taskManualDates'
@@ -136,6 +138,87 @@ function openNotesDialog(task: Task) {
   notesDialogTaskId.value = task.id
   notesDialogTitle.value = task.title || task.id
   notesDialogOpen.value = true
+}
+
+const blockedModalOpen = ref(false)
+const blockedModalTaskId = ref('')
+const blockedModalTitle = ref('')
+const blockedModalMode = ref<'transition' | 'manage'>('transition')
+const blockedModalCompletionPercent = ref<number | null>(null)
+
+function openBlockedTransition(taskId: string, title: string, completionPercent: number | null) {
+  blockedModalTaskId.value = taskId
+  blockedModalTitle.value = title
+  blockedModalMode.value = 'transition'
+  blockedModalCompletionPercent.value = completionPercent
+  blockedModalOpen.value = true
+}
+
+function openBlockedManage(task: Task) {
+  blockedModalTaskId.value = task.id
+  blockedModalTitle.value = task.title || task.id
+  blockedModalMode.value = 'manage'
+  blockedModalCompletionPercent.value = null
+  blockedModalOpen.value = true
+}
+
+watch(blockedModalOpen, (open) => {
+  if (!open) {
+    blockedModalCompletionPercent.value = null
+    blockedModalTaskId.value = ''
+    blockedModalTitle.value = ''
+  }
+})
+
+const riskModalOpen = ref(false)
+const riskModalTaskId = ref('')
+const riskModalTitle = ref('')
+
+watch(riskModalOpen, (open) => {
+  if (!open) {
+    riskModalTaskId.value = ''
+    riskModalTitle.value = ''
+  }
+})
+
+function onRiskCheckbox(task: Task, e: Event) {
+  const el = e.target as HTMLInputElement
+  if (el.checked) {
+    el.checked = false
+    riskModalTaskId.value = task.id
+    riskModalTitle.value = task.title || task.id
+    riskModalOpen.value = true
+  } else {
+    store.patch((d) => {
+      const t = d.tasks.find((x) => x.id === task.id)
+      if (t) {
+        t.atRisk = false
+        t.riskNote = ''
+      }
+    })
+  }
+}
+
+function openRiskEdit(task: Task) {
+  riskModalTaskId.value = task.id
+  riskModalTitle.value = task.title || task.id
+  riskModalOpen.value = true
+}
+
+function onTaskStatusSelect(task: Task, e: Event) {
+  const el = e.target as HTMLSelectElement
+  const newStatus = el.value as TaskStatus
+  if (newStatus === task.status) return
+  if (newStatus === 'blocked') {
+    el.value = task.status
+    openBlockedTransition(task.id, task.title || task.id, null)
+    return
+  }
+  store.patch((d) => {
+    const t = d.tasks.find((x) => x.id === task.id)
+    if (!t) return
+    t.status = newStatus
+  })
 }
 
 function latestNotePreview(task: Task): string {
@@ -268,6 +351,8 @@ function colLabel(c: AllCol): string {
       return 'Description'
     case 'notes':
       return 'Notes'
+    case 'risk':
+      return 'At risk'
   }
 }
 
@@ -544,7 +629,6 @@ function onTaskCompletionChange(taskId: string, e: Event) {
       if (!t) return
       t.completionPercent = newPct
       t.status = 'done'
-      t.blockedNote = null
     })
     return
   }
@@ -555,13 +639,15 @@ function onTaskCompletionChange(taskId: string, e: Event) {
       el.value = String(oldPct)
       return
     }
+    if (next === 'blocked') {
+      openBlockedTransition(taskId, task.title || taskId, newPct)
+      return
+    }
     store.patch((d) => {
       const t = d.tasks.find((x) => x.id === taskId)
       if (!t) return
       t.completionPercent = newPct
       t.status = next
-      if (next !== 'blocked') t.blockedNote = null
-      else if (!t.blockedNote?.trim()) t.blockedNote = 'Blocked'
     })
     return
   }
@@ -604,8 +690,8 @@ function rowCellClass(row: DisplayRow, ci: number): string {
 </script>
 
 <template>
-  <div class="p-4">
-    <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+  <div class="flex min-h-0 flex-1 flex-col p-4">
+    <div class="mb-4 flex shrink-0 flex-wrap items-center justify-between gap-3">
       <div class="flex min-w-0 flex-wrap items-center gap-2">
         <h2 class="text-xl font-semibold">Tasks</h2>
         <span
@@ -759,15 +845,15 @@ function rowCellClass(row: DisplayRow, ci: number): string {
     </div>
     <p
       v-if="store.doc && ownerFilterKey && displayRows.length === 0"
-      class="mb-2 text-sm text-slate-500"
+      class="mb-2 shrink-0 text-sm text-slate-500"
     >
       No tasks match this owner filter.
     </p>
-    <p v-if="!store.doc" class="text-muted">Open or create a project first.</p>
+    <p v-if="!store.doc" class="shrink-0 text-muted">Open or create a project first.</p>
     <div
       v-else
       ref="tableWrap"
-      class="tasks-table-scroll max-h-[min(78vh,44rem)] rounded-2xl border border-slate-200/90 bg-white shadow-sm shadow-slate-900/5 outline-none ring-offset-2 focus-visible:ring-2 focus-visible:ring-indigo-400/50"
+      class="tasks-table-scroll min-h-0 flex-1 rounded-2xl border border-slate-200/90 bg-white shadow-sm shadow-slate-900/5 outline-none ring-offset-2 focus-visible:ring-2 focus-visible:ring-indigo-400/50"
       tabindex="0"
       role="treegrid"
       :aria-rowcount="displayRows.length"
@@ -804,8 +890,18 @@ function rowCellClass(row: DisplayRow, ci: number): string {
             :class="[
               row.kind === 'bucket'
                 ? 'bg-gradient-to-r from-indigo-50 via-violet-50/80 to-fuchsia-50/40 border-l-[3px] border-l-indigo-400'
-                : 'bg-slate-50/40 hover:bg-slate-50/90',
+                : row.kind === 'task' && row.task.status === 'blocked'
+                  ? 'border-l-[3px] border-l-red-500 bg-red-50/85 hover:bg-red-50'
+                  : row.kind === 'task' && row.task.atRisk
+                    ? 'border-2 border-red-500 bg-red-50/25 hover:bg-red-50/40'
+                    : 'bg-slate-50/40 hover:bg-slate-50/90',
               r === focusRow ? 'ring-1 ring-inset ring-indigo-300/60 bg-indigo-50/20' : '',
+              r === focusRow && row.kind === 'task' && row.task.status === 'blocked'
+                ? '!bg-red-50/95 ring-red-300/50'
+                : '',
+              r === focusRow && row.kind === 'task' && row.task.atRisk && row.task.status !== 'blocked'
+                ? '!bg-red-50/50 ring-red-400/40'
+                : '',
             ]"
             :aria-level="row.kind === 'bucket' ? 1 : 2"
           >
@@ -911,24 +1007,30 @@ function rowCellClass(row: DisplayRow, ci: number): string {
                   </select>
                 </template>
                 <template v-else-if="c === 'status'">
-                  <select
-                    :data-row="r"
-                    :data-col="ci"
-                    class="w-full max-w-[9rem] rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm shadow-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-400/20"
-                    :value="row.task.status"
-                    @change="
-                      (e) =>
-                        store.patch((d) => {
-                          const t = d.tasks.find((x) => x.id === row.task.id)
-                          if (!t) return
-                          t.status = (e.target as HTMLSelectElement).value as TaskStatus
-                          if (t.status !== 'blocked') t.blockedNote = null
-                          else if (!t.blockedNote) t.blockedNote = 'Blocked'
-                        })
-                    "
-                  >
-                    <option v-for="s in statuses" :key="s" :value="s">{{ s }}</option>
-                  </select>
+                  <div class="flex min-w-[9rem] max-w-[14rem] flex-col gap-1">
+                    <select
+                      :data-row="r"
+                      :data-col="ci"
+                      class="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm shadow-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-400/20"
+                      :class="
+                        row.task.status === 'blocked'
+                          ? 'border-red-300/80 bg-red-50/50 text-red-950'
+                          : ''
+                      "
+                      :value="row.task.status"
+                      @change="onTaskStatusSelect(row.task, $event)"
+                    >
+                      <option v-for="s in statuses" :key="s" :value="s">{{ s }}</option>
+                    </select>
+                    <button
+                      v-if="row.task.status === 'blocked'"
+                      type="button"
+                      class="self-start rounded-md px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50"
+                      @click.stop="openBlockedManage(row.task)"
+                    >
+                      Block history…
+                    </button>
+                  </div>
                 </template>
                 <template v-else-if="c === 'completionPercent'">
                   <input
@@ -1045,6 +1147,27 @@ function rowCellClass(row: DisplayRow, ci: number): string {
                     </div>
                   </div>
                 </template>
+                <template v-else-if="c === 'risk'">
+                  <div class="flex min-w-[6rem] flex-col gap-1">
+                    <label class="flex cursor-pointer items-center gap-2 text-xs text-slate-600">
+                      <input
+                        type="checkbox"
+                        class="rounded border-slate-300 text-red-600 focus:ring-red-500/30"
+                        :checked="row.task.atRisk"
+                        @change="onRiskCheckbox(row.task, $event)"
+                      />
+                      <span>At risk</span>
+                    </label>
+                    <button
+                      v-if="row.task.atRisk"
+                      type="button"
+                      class="self-start rounded px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50"
+                      @click.stop="openRiskEdit(row.task)"
+                    >
+                      Edit note…
+                    </button>
+                  </div>
+                </template>
               </template>
             </td>
             <td class="w-12 px-1 py-2 align-top text-center">
@@ -1125,6 +1248,18 @@ function rowCellClass(row: DisplayRow, ci: number): string {
       v-model:open="notesDialogOpen"
       :task-id="notesDialogTaskId ?? ''"
       :task-title="notesDialogTitle"
+    />
+    <TaskBlockedNotesModal
+      v-model:open="blockedModalOpen"
+      :task-id="blockedModalTaskId"
+      :task-title="blockedModalTitle"
+      :mode="blockedModalMode"
+      :also-set-completion-percent="blockedModalCompletionPercent"
+    />
+    <TaskRiskModal
+      v-model:open="riskModalOpen"
+      :task-id="riskModalTaskId"
+      :task-title="riskModalTitle"
     />
   </div>
 </template>
