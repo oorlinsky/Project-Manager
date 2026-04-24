@@ -6,8 +6,21 @@ import type { ProjectFile } from '@/lib/schema'
 import type { ScheduleResult } from '@/lib/schedule'
 import { isWeekendDate } from '@/lib/calendarBusiness'
 import { downloadGanttAsPng } from '@/lib/exportGanttPng'
+import BoardTaskEditDialog from '@/components/BoardTaskEditDialog.vue'
 
 const store = useProjectStore()
+
+const taskEditOpen = ref(false)
+const taskEditTaskId = ref('')
+
+function openTaskEditFromGantt(taskId: string) {
+  taskEditTaskId.value = taskId
+  taskEditOpen.value = true
+}
+
+watch(taskEditOpen, (open) => {
+  if (!open) taskEditTaskId.value = ''
+})
 const ganttExportRoot = ref<HTMLElement | null>(null)
 const ganttExportBusy = ref(false)
 const markerId = useId().replace(/:/g, '')
@@ -662,7 +675,9 @@ const bucketArchPaths = computed(() => {
               <div
                 v-for="(bseg, bi) in barSegmentsForRow(row) ?? []"
                 :key="`${row.key}-bar-${bi}`"
-                class="absolute top-1.5 h-7 rounded shadow-sm border overflow-hidden"
+                role="button"
+                tabindex="0"
+                class="absolute top-1.5 h-7 cursor-pointer rounded shadow-sm border overflow-hidden outline-none transition hover:ring-2 hover:ring-accent/50 focus-visible:ring-2 focus-visible:ring-accent"
                 :class="
                   taskBarIsRed(row) ? 'bg-red-200 border-red-400' : 'bg-accent/25 border-accent/40'
                 "
@@ -670,6 +685,10 @@ const bucketArchPaths = computed(() => {
                   left: bseg.left + 'px',
                   width: bseg.width + 'px',
                 }"
+                title="Edit task"
+                @click.stop="row.taskId && openTaskEditFromGantt(row.taskId)"
+                @keydown.enter.prevent="row.taskId && openTaskEditFromGantt(row.taskId)"
+                @keydown.space.prevent="row.taskId && openTaskEditFromGantt(row.taskId)"
               >
                 <div
                   class="absolute inset-y-0 left-0"
@@ -723,5 +742,7 @@ const bucketArchPaths = computed(() => {
         </div>
       </div>
     </div>
+
+    <BoardTaskEditDialog v-model:open="taskEditOpen" :task-id="taskEditTaskId" />
   </div>
 </template>

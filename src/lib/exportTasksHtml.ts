@@ -1,10 +1,6 @@
-import type { ProjectFile, Task, TasksTableColumnKey } from './schema'
+import type { ProjectFile, Task, TaskStatus, TasksTableColumnKey } from './schema'
 import type { ScheduleResult } from './schedule'
-import { parseISO, startOfDay } from 'date-fns'
-import {
-  durationDaysFromStartEnd,
-  parseIsoDateOnly,
-} from './calendarBusiness'
+import { taskWorkdaysForSummary } from './projectWorkComplete'
 import {
   buildTasksTableExportRows,
   exportColumnHeader,
@@ -30,31 +26,6 @@ function sanitizeRichHtml(html: string): string {
   h = h.replace(/\son\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
   h = h.replace(/\shref\s*=\s*(?:"[^"]*javascript:[^"]*"|'[^']*javascript:[^']*'|javascript:[^\s>]+)/gi, '')
   return h
-}
-
-/** Workdays for one task (aligned with schedule: duration, stored dates, or CPM span). */
-function taskWorkdaysForSummary(
-  sch: ScheduleResult | null,
-  task: Task,
-  businessOnly: boolean,
-): number {
-  if (task.durationDays != null && task.durationDays > 0) return task.durationDays
-  const sd = parseIsoDateOnly(task.startDate)
-  const ed = parseIsoDateOnly(task.endDate)
-  if (sd && ed) {
-    return durationDaysFromStartEnd(sd, ed, businessOnly)
-  }
-  if (sch && !sch.hasCycle) {
-    const sc = sch.tasks.get(task.id)
-    if (sc?.es && sc?.ef) {
-      return durationDaysFromStartEnd(
-        startOfDay(parseISO(sc.es)),
-        startOfDay(parseISO(sc.ef)),
-        businessOnly,
-      )
-    }
-  }
-  return 1
 }
 
 function taskCellHtml(
@@ -226,12 +197,13 @@ export function buildTasksTableHtmlDocument(
   selectedColumns: Set<TasksTableExportColumnKey>,
   ownerFilterKey: string,
   exportNotesMode: 'latest' | 'all' = 'latest',
+  shownStatuses: TaskStatus[] = [],
 ): string {
   const cols = orderedExportColumns(selectedColumns)
   if (!cols.length) return ''
 
   const businessOnly = doc.project.scheduleBusinessDaysOnly === true
-  const exportRows = buildTasksTableExportRows(doc, ownerFilterKey)
+  const exportRows = buildTasksTableExportRows(doc, ownerFilterKey, shownStatuses)
   const exportedTasks = exportRows.filter((r) => r.kind === 'task').map((r) => r.task)
 
   let totalWorkdays = 0
@@ -282,6 +254,13 @@ export function buildTasksTableHtmlDocument(
       : ownerFilterKey === '__unassigned__'
         ? 'Unassigned'
         : doc.people.find((p) => p.id === ownerFilterKey)?.name ?? ownerFilterKey
+  const HTML_STATUS_ORDER: TaskStatus[] = ['new', 'in-progress', 'done', 'blocked', 'on-hold']
+  const statusLabel =
+    shownStatuses.length === 0
+      ? 'All statuses'
+      : HTML_STATUS_ORDER.filter((s) => shownStatuses.includes(s))
+          .map((s) => s.replace(/-/g, ' '))
+          .join(', ')
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -309,7 +288,7 @@ export function buildTasksTableHtmlDocument(
       <div class="overall-bar-fill" style="width: ${overallPct}%"></div>
     </div>
   </div>
-  <p class="meta">Exported ${escapeHtml(stamp)} · Filter: ${escapeHtml(ownerLabel)}</p>
+  <p class="meta">Exported ${escapeHtml(stamp)} · Owner: ${escapeHtml(ownerLabel)} · Status: ${escapeHtml(statusLabel)}</p>
   <table class="plan" border="1">
     <thead><tr>${headerCells}</tr></thead>
     <tbody>

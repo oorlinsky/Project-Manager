@@ -1,10 +1,36 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, RouterView } from 'vue-router'
 import { useProjectStore } from '@/stores/project'
 import NewProjectDialog from '@/components/NewProjectDialog.vue'
+import { overallWorkCompletePercent } from '@/lib/projectWorkComplete'
 
 const store = useProjectStore()
+
+const headerCompletionPct = computed(() => {
+  if (!store.doc) return 0
+  return overallWorkCompletePercent(store.doc, store.schedule)
+})
+
+/** Measured height of fixed shell (header + optional error) so main content sits flush below. */
+const appHeaderShellRef = ref<HTMLElement | null>(null)
+const mainPaddingTopPx = ref(88)
+
+function measureAppHeaderShell() {
+  const el = appHeaderShellRef.value
+  if (!el) return
+  const h = Math.ceil(el.getBoundingClientRect().height)
+  if (h > 0) mainPaddingTopPx.value = h
+}
+
+let headerResizeObserver: ResizeObserver | null = null
+
+watch(
+  () => store.saveError,
+  () => {
+    void nextTick(() => measureAppHeaderShell())
+  },
+)
 
 /** RYG from store; `doc` is a deep ref so the header stays in sync after load. */
 const headerHealth = computed(() => {
@@ -52,16 +78,34 @@ function onImportJson(e: Event) {
   })
 }
 
-onMounted(() => window.addEventListener('keydown', onGlobalKey))
-onUnmounted(() => window.removeEventListener('keydown', onGlobalKey))
+onMounted(() => {
+  window.addEventListener('keydown', onGlobalKey)
+  void nextTick(() => {
+    measureAppHeaderShell()
+    headerResizeObserver = new ResizeObserver(() => measureAppHeaderShell())
+    if (appHeaderShellRef.value) headerResizeObserver.observe(appHeaderShellRef.value)
+  })
+  window.addEventListener('resize', measureAppHeaderShell)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onGlobalKey)
+  window.removeEventListener('resize', measureAppHeaderShell)
+  headerResizeObserver?.disconnect()
+  headerResizeObserver = null
+})
 </script>
 
 <template>
   <div class="min-h-screen flex flex-col">
     <NewProjectDialog v-model:open="newProjectOpen" @confirm="onNewProjectConfirm" />
-    <header
-      class="flex flex-col gap-3 border-b border-border bg-surface-card px-4 py-3 shadow-sm sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
+    <div
+      ref="appHeaderShellRef"
+      class="fixed inset-x-0 top-0 z-50 border-b border-border bg-surface-card/95 shadow-sm backdrop-blur-sm"
     >
+      <header
+        class="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
+      >
       <div class="flex min-w-0 flex-wrap items-center gap-3">
         <h1 class="text-lg font-semibold tracking-tight text-foreground">Project manager</h1>
         <nav class="flex flex-wrap gap-1 text-sm">
@@ -115,7 +159,23 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKey))
         </span>
         <span v-else-if="store.doc" class="shrink-0 text-muted">No disk save yet</span>
       </div>
-      <div class="flex flex-wrap gap-2 sm:justify-end">
+      <div class="flex flex-wrap items-center justify-end gap-3">
+        <div
+          v-if="store.doc"
+          class="flex min-w-0 w-full max-w-full flex-col gap-0.5 sm:w-[11rem] sm:max-w-[11rem] sm:flex-none"
+        >
+          <div class="flex items-center justify-between gap-2 text-[11px] font-medium text-muted">
+            <span>Work complete</span>
+            <span class="tabular-nums text-foreground">{{ headerCompletionPct }}%</span>
+          </div>
+          <div class="h-2 w-full overflow-hidden rounded-full bg-slate-200/90 dark:bg-slate-700/90">
+            <div
+              class="h-full rounded-full bg-gradient-to-r from-emerald-500 to-green-600 transition-[width] duration-300"
+              :style="{ width: `${headerCompletionPct}%` }"
+            />
+          </div>
+        </div>
+        <div class="flex flex-wrap gap-2">
         <button
           type="button"
           class="px-3 py-1.5 text-sm font-medium rounded-md bg-accent text-white hover:opacity-90 disabled:opacity-40"
@@ -164,12 +224,20 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKey))
             @change="onImportJson"
           />
         </label>
+        </div>
       </div>
     </header>
-    <p v-if="store.saveError" class="px-4 py-2 text-sm text-health-red bg-red-50 border-b border-red-100">
+    <p
+      v-if="store.saveError"
+      class="border-t border-red-100 bg-red-50 px-4 py-2 text-sm text-health-red"
+    >
       {{ store.saveError }}
     </p>
-    <main class="flex min-h-0 flex-1 flex-col overflow-hidden">
+    </div>
+    <main
+      class="flex min-h-0 flex-1 flex-col overflow-hidden"
+      :style="{ paddingTop: `${mainPaddingTopPx}px` }"
+    >
       <RouterView :key="store.layoutEpoch" class="min-h-0 flex flex-1 flex-col" />
     </main>
   </div>

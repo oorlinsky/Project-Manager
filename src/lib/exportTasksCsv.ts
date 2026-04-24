@@ -1,4 +1,4 @@
-import type { ProjectFile, Task, TasksTableColumnKey, Dependency } from './schema'
+import type { ProjectFile, Task, TaskStatus, TasksTableColumnKey, Dependency } from './schema'
 import { TASKS_TABLE_COLUMN_KEYS } from './schema'
 import type { ScheduleResult } from './schedule'
 
@@ -124,7 +124,13 @@ export type TasksTableExportRow =
   | { kind: 'bucket'; bucket: { id: string; name: string } }
   | { kind: 'task'; task: Task; bucketName: string }
 
-export function buildTasksTableExportRows(doc: ProjectFile, ownerFilterKey: string): TasksTableExportRow[] {
+export function buildTasksTableExportRows(
+  doc: ProjectFile,
+  ownerFilterKey: string,
+  shownStatuses: TaskStatus[] = [],
+): TasksTableExportRow[] {
+  const statusSet =
+    shownStatuses.length > 0 ? new Set<TaskStatus>(shownStatuses) : null
   const rows: TasksTableExportRow[] = []
   for (const b of doc.buckets) {
     let inBucket = doc.tasks.filter((t) => t.bucketId === b.id)
@@ -133,7 +139,10 @@ export function buildTasksTableExportRows(doc: ProjectFile, ownerFilterKey: stri
     } else if (ownerFilterKey !== '') {
       inBucket = inBucket.filter((t) => t.ownerId === ownerFilterKey)
     }
-    if (ownerFilterKey !== '' && inBucket.length === 0) continue
+    if (statusSet) {
+      inBucket = inBucket.filter((t) => statusSet.has(t.status))
+    }
+    if ((ownerFilterKey !== '' || statusSet) && inBucket.length === 0) continue
     rows.push({ kind: 'bucket', bucket: { id: b.id, name: b.name } })
     for (const t of inBucket) {
       rows.push({ kind: 'task', task: t, bucketName: b.name })
@@ -151,6 +160,7 @@ export function buildTasksTableCsv(
   selectedColumns: Set<TasksTableExportColumnKey>,
   ownerFilterKey: string,
   exportNotesMode: 'latest' | 'all' = 'latest',
+  shownStatuses: TaskStatus[] = [],
 ): string {
   const cols = orderedExportColumns(selectedColumns)
   if (!cols.length) return ''
@@ -158,7 +168,7 @@ export function buildTasksTableCsv(
   const header = cols.map((c) => escapeCsvCell(exportColumnHeader(c)))
   const lines = [header.join(',')]
 
-  for (const row of buildTasksTableExportRows(doc, ownerFilterKey)) {
+  for (const row of buildTasksTableExportRows(doc, ownerFilterKey, shownStatuses)) {
     const cells: string[] = []
     for (const c of cols) {
       if (row.kind === 'bucket') {

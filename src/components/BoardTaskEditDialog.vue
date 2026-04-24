@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, computed, onBeforeUnmount } from 'vue'
+import { ref, watch, computed, onBeforeUnmount, nextTick } from 'vue'
 import { useProjectStore } from '@/stores/project'
 import type { TaskNote, TaskStatus } from '@/lib/schema'
 import TaskDescriptionEditor from '@/components/TaskDescriptionEditor.vue'
@@ -20,13 +20,11 @@ const emit = defineEmits<{
 const store = useProjectStore()
 
 const statuses: TaskStatus[] = ['new', 'in-progress', 'done', 'blocked', 'on-hold']
-const STATUSES_BELOW_FULL_COMPLETION: TaskStatus[] = ['new', 'in-progress', 'blocked', 'on-hold']
 
 type Draft = {
   title: string
   bucketId: string
   ownerId: string
-  supportedByPersonIds: string[]
   status: TaskStatus
   completionPercent: number
   durationDays: string
@@ -44,7 +42,6 @@ const emptyDraft = (): Draft => ({
   title: '',
   bucketId: '',
   ownerId: '',
-  supportedByPersonIds: [],
   status: 'new',
   completionPercent: 0,
   durationDays: '',
@@ -62,6 +59,11 @@ const draft = ref<Draft>(emptyDraft())
 const newNoteBody = ref('')
 const newBlockedNoteBody = ref('')
 
+/** Skip auto-persist while loading task into the form (avoids redundant patches). */
+const hydrating = ref(false)
+const persistError = ref('')
+let persistTimer: ReturnType<typeof setTimeout> | null = null
+
 const people = computed(() => store.doc?.people ?? [])
 const buckets = computed(() => store.doc?.buckets ?? [])
 
@@ -75,16 +77,20 @@ const sortedDraftBlockedNotes = computed(() =>
 
 function loadDraft() {
   if (!props.open || !props.taskId) return
+  hydrating.value = true
+  persistError.value = ''
   const t = store.doc?.tasks.find((x) => x.id === props.taskId)
   if (!t) {
     draft.value = emptyDraft()
+    nextTick(() => {
+      hydrating.value = false
+    })
     return
   }
   draft.value = {
     title: t.title,
     bucketId: t.bucketId,
     ownerId: t.ownerId ?? '',
-    supportedByPersonIds: [...(t.supportedByPersonIds ?? [])],
     status: t.status,
     completionPercent: t.completionPercent,
     durationDays: t.durationDays != null ? String(t.durationDays) : '',
@@ -99,6 +105,9 @@ function loadDraft() {
   }
   newNoteBody.value = ''
   newBlockedNoteBody.value = ''
+  nextTick(() => {
+    hydrating.value = false
+  })
 }
 
 watch(
@@ -108,12 +117,31 @@ watch(
   },
 )
 
-function toggleSupported(personId: string, checked: boolean) {
-  const set = new Set(draft.value.supportedByPersonIds)
-  if (checked) set.add(personId)
-  else set.delete(personId)
-  draft.value = { ...draft.value, supportedByPersonIds: [...set] }
+function schedulePersist() {
+  if (!props.open || !props.taskId || hydrating.value) return
+  if (persistTimer) clearTimeout(persistTimer)
+  persistTimer = setTimeout(() => {
+    persistTimer = null
+    persistDraft()
+  }, 350)
 }
+
+function flushPersist() {
+  if (persistTimer) {
+    clearTimeout(persistTimer)
+    persistTimer = null
+  }
+  if (props.open && props.taskId && !hydrating.value) persistDraft()
+}
+
+watch(
+  () => draft.value,
+  () => {
+    if (!props.open || !props.taskId || hydrating.value) return
+    schedulePersist()
+  },
+  { deep: true },
+)
 
 function addDraftNote() {
   const body = newNoteBody.value.trim()
@@ -155,36 +183,25 @@ watch(
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onGlobalEscape)
+  if (persistTimer) clearTimeout(persistTimer)
 })
 
 function close() {
+  flushPersist()
   emit('update:open', false)
 }
 
-function promptStatusAfterDroppingFromFullCompletion(): TaskStatus | null {
-  const lines = STATUSES_BELOW_FULL_COMPLETION.map((s, i) => `${i + 1}. ${s}`).join('\n')
-  const raw = window.prompt(
-    `Completion is below 100%. Which status should this task use?\n\n${lines}\n\nEnter a number (1–${STATUSES_BELOW_FULL_COMPLETION.length}) or the status text.`,
-  )
-  if (raw == null) return null
-  const t = raw.trim()
-  const n = parseInt(t, 10)
-  if (t === String(n) && n >= 1 && n <= STATUSES_BELOW_FULL_COMPLETION.length) {
-    return STATUSES_BELOW_FULL_COMPLETION[n - 1]!
-  }
-  if (STATUSES_BELOW_FULL_COMPLETION.includes(t as TaskStatus)) return t as TaskStatus
-  window.alert('Unrecognized choice.')
-  return null
-}
-
-function save() {
+/**
+ * Writes draft to the store (debounced while editing). Rules: reaching 100% sets status to
+ * done; less than 100% cannot stay done (coerced to in-progress). Validation failures set
+ * `persistError` and skip the patch.
+ */
+function persistDraft() {
+  persistError.value = ''
   const doc = store.doc
   if (!doc || !props.taskId) return
   const tBefore = doc.tasks.find((x) => x.id === props.taskId)
-  if (!tBefore) {
-    close()
-    return
-  }
+  if (!tBefore) return
 
   const oldPct = tBefore.completionPercent
   let newPct = Math.round(Number(draft.value.completionPercent))
@@ -192,32 +209,19 @@ function save() {
   newPct = Math.min(100, Math.max(0, newPct))
 
   let status = draft.value.status
-  let extraBlockedOnSave: TaskNote | null = null
-
   if (newPct === 100 && oldPct < 100) {
     status = 'done'
-  } else if (oldPct === 100 && newPct < 100) {
-    const next = promptStatusAfterDroppingFromFullCompletion()
-    if (next == null) return
-    status = next
-    if (next === 'blocked') {
-      const br = window.prompt('Why is this task blocked? (required)')
-      if (br == null || !br.trim()) return
-      extraBlockedOnSave = {
-        id: createId('block'),
-        createdAt: new Date().toISOString(),
-        body: br.trim(),
-      }
-    }
+  } else if (newPct < 100 && status === 'done') {
+    status = 'in-progress'
   }
 
-  if (status === 'blocked' && !draft.value.blockedNotes.some((n) => n.body?.trim()) && !extraBlockedOnSave) {
-    window.alert('Add at least one blocked note in the Blocked notes section, or change status.')
+  if (status === 'blocked' && !draft.value.blockedNotes.some((n) => n.body?.trim())) {
+    persistError.value = 'Blocked status requires at least one blocked note.'
     return
   }
 
   if (draft.value.atRisk && !draft.value.riskNote.trim()) {
-    window.alert('Enter a risk note or turn off At risk.')
+    persistError.value = 'At risk requires a risk note, or turn off At risk.'
     return
   }
 
@@ -232,17 +236,12 @@ function save() {
     t.title = draft.value.title.trim() || t.title
     t.bucketId = draft.value.bucketId
     t.ownerId = draft.value.ownerId === '' ? null : draft.value.ownerId
-    t.supportedByPersonIds = [...draft.value.supportedByPersonIds]
     t.status = status
     t.completionPercent = newPct
     t.dependencies = deps
     t.description = draft.value.description
     t.notes = draft.value.notes.map((n) => ({ ...n }))
     t.blockedNotes = draft.value.blockedNotes.map((n) => ({ ...n }))
-    if (extraBlockedOnSave) {
-      if (!t.blockedNotes) t.blockedNotes = []
-      t.blockedNotes.push(extraBlockedOnSave)
-    }
 
     t.atRisk = draft.value.atRisk
     t.riskNote = draft.value.atRisk ? draft.value.riskNote.trim() : ''
@@ -261,7 +260,13 @@ function save() {
     applyScheduleCascadeToSuccessors(d, props.taskId)
   })
 
-  close()
+  if (status !== draft.value.status || newPct !== draft.value.completionPercent) {
+    hydrating.value = true
+    draft.value = { ...draft.value, status, completionPercent: newPct }
+    nextTick(() => {
+      hydrating.value = false
+    })
+  }
 }
 </script>
 
@@ -281,6 +286,14 @@ function save() {
       >
         <h3 id="board-task-edit-title" class="text-base font-semibold text-slate-900">Edit task</h3>
         <p class="mt-0.5 font-mono text-[11px] text-slate-400">{{ taskId }}</p>
+        <p
+          v-if="persistError"
+          class="mt-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
+          role="alert"
+        >
+          {{ persistError }}
+        </p>
+        <p v-else class="mt-1 text-xs text-slate-400">Changes save automatically.</p>
 
         <div class="mt-4 grid gap-4 sm:grid-cols-2">
           <label class="block sm:col-span-2">
@@ -312,28 +325,6 @@ function save() {
               <option v-for="p in people" :key="p.id" :value="p.id">{{ p.name }}</option>
             </select>
           </label>
-
-          <div class="sm:col-span-2">
-            <span class="text-xs font-medium text-slate-500">Supported by</span>
-            <div class="mt-2 flex flex-wrap gap-3">
-              <label
-                v-for="p in people"
-                :key="'sup-' + p.id"
-                class="flex cursor-pointer items-center gap-2 text-sm text-slate-700"
-              >
-                <input
-                  type="checkbox"
-                  class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500/30"
-                  :checked="draft.supportedByPersonIds.includes(p.id)"
-                  @change="
-                    toggleSupported(p.id, ($event.target as HTMLInputElement).checked)
-                  "
-                />
-                {{ p.name }}
-              </label>
-              <span v-if="people.length === 0" class="text-sm text-slate-400">No people in project.</span>
-            </div>
-          </div>
 
           <label class="block">
             <span class="text-xs font-medium text-slate-500">Status</span>
@@ -486,20 +477,13 @@ function save() {
           </div>
         </div>
 
-        <div class="mt-6 flex justify-end gap-2 border-t border-slate-100 pt-4">
+        <div class="mt-6 flex justify-end border-t border-slate-100 pt-4">
           <button
             type="button"
             class="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
             @click="close"
           >
-            Cancel
-          </button>
-          <button
-            type="button"
-            class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
-            @click="save"
-          >
-            Save
+            Close
           </button>
         </div>
       </div>

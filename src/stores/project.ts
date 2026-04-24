@@ -95,7 +95,6 @@ function newTaskPayload(d: ProjectFile, bucketId: string): Task {
     description: '',
     bucketId,
     ownerId: owner,
-    supportedByPersonIds: [],
     status: 'new',
     blockedNotes: [],
     completionPercent: 0,
@@ -387,18 +386,14 @@ export const useProjectStore = defineStore('project', () => {
   function personHasTaskAssignments(personId: string): boolean {
     const d = doc.value
     if (!d) return false
-    return d.tasks.some(
-      (t) =>
-        t.ownerId === personId ||
-        t.supportedByPersonIds.some((id) => id === personId),
-    )
+    return d.tasks.some((t) => t.ownerId === personId)
   }
 
   /** Returns an error message if the person could not be removed; otherwise null. */
   function removePerson(personId: string): string | null {
     if (!doc.value) return 'No project loaded.'
     if (personHasTaskAssignments(personId)) {
-      return 'This person is assigned to one or more tasks (as owner or supporter). Unassign them first.'
+      return 'This person is assigned to one or more tasks as owner. Unassign them first.'
     }
     patch((d) => {
       const ix = d.people.findIndex((p) => p.id === personId)

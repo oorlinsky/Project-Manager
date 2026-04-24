@@ -3,7 +3,7 @@
  * Keyboard: focus the grid, ArrowUp/Down change row, ArrowLeft/Right change column (ID + task fields).
  * Rows form a tree: each bucket is a parent, tasks under it are children (see displayRows).
  */
-import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
+import { computed, ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useProjectStore } from '@/stores/project'
 import {
   TASKS_TABLE_COLUMN_KEYS,
@@ -82,6 +82,7 @@ function downloadTableCsv() {
     cols,
     ownerFilterKey.value,
     exportNotesMode.value,
+    shownStatuses.value,
   )
   const stamp = new Date().toISOString().slice(0, 10)
   downloadBlob(`${sanitizeProjectFilename(doc.project.name)}-tasks-${stamp}.csv`, new Blob([csv], { type: 'text/csv;charset=utf-8' }))
@@ -101,6 +102,7 @@ function downloadTableHtml() {
     cols,
     ownerFilterKey.value,
     exportNotesMode.value,
+    shownStatuses.value,
   )
   const stamp = new Date().toISOString().slice(0, 10)
   downloadBlob(
@@ -263,26 +265,112 @@ type DisplayRow =
 /** `''` = all owners; `__unassigned__` = no owner; otherwise a `people[].id`. */
 const ownerFilterKey = ref('')
 
+/**
+ * Statuses to show in the table (subset). Empty = all statuses. Persisted on `doc.ui.tasksTableShownStatuses`.
+ */
+const shownStatuses = ref<TaskStatus[]>([])
+
+const TABLE_STATUS_FILTERS: TaskStatus[] = [
+  'new',
+  'in-progress',
+  'done',
+  'blocked',
+  'on-hold',
+]
+
+const syncingTableFiltersFromDoc = ref(false)
+
+function normalizeShownStatusesFromDoc(raw: unknown): TaskStatus[] {
+  if (!Array.isArray(raw)) return []
+  const allowed = new Set(TABLE_STATUS_FILTERS)
+  const out: TaskStatus[] = []
+  for (const x of raw) {
+    if (typeof x === 'string' && allowed.has(x as TaskStatus)) out.push(x as TaskStatus)
+  }
+  return TABLE_STATUS_FILTERS.filter((s) => out.includes(s))
+}
+
+function applyTableFiltersFromDoc() {
+  const d = store.doc
+  if (!d) {
+    ownerFilterKey.value = ''
+    shownStatuses.value = []
+    return
+  }
+  syncingTableFiltersFromDoc.value = true
+  ownerFilterKey.value = d.ui.tasksTableOwnerFilterKey ?? ''
+  shownStatuses.value = normalizeShownStatusesFromDoc(d.ui.tasksTableShownStatuses)
+  nextTick(() => {
+    syncingTableFiltersFromDoc.value = false
+  })
+}
+
 watch(
   () => store.doc?.project.id ?? null,
   () => {
-    ownerFilterKey.value = ''
+    applyTableFiltersFromDoc()
   },
+  { immediate: true },
 )
+
+watch(
+  [ownerFilterKey, shownStatuses],
+  () => {
+    if (syncingTableFiltersFromDoc.value) return
+    if (!store.doc) return
+    store.patch((doc) => {
+      doc.ui.tasksTableOwnerFilterKey = ownerFilterKey.value
+      doc.ui.tasksTableShownStatuses = [...shownStatuses.value]
+    })
+  },
+  { deep: true },
+)
+
+function isStatusShown(s: TaskStatus): boolean {
+  const sel = shownStatuses.value
+  if (sel.length === 0) return true
+  return sel.includes(s)
+}
+
+function toggleStatusFilter(s: TaskStatus, checked: boolean) {
+  let sel = [...shownStatuses.value]
+  if (sel.length === 0) {
+    sel = [...TABLE_STATUS_FILTERS]
+  }
+  if (checked) {
+    if (!sel.includes(s)) sel.push(s)
+  } else {
+    sel = sel.filter((x) => x !== s)
+  }
+  if (sel.length === 0 || sel.length === TABLE_STATUS_FILTERS.length) {
+    shownStatuses.value = []
+  } else {
+    shownStatuses.value = TABLE_STATUS_FILTERS.filter((x) => sel.includes(x))
+  }
+}
+
+function showAllStatuses() {
+  shownStatuses.value = []
+}
 
 const displayRows = computed<DisplayRow[]>(() => {
   const doc = store.doc
   if (!doc) return []
-  const key = ownerFilterKey.value
+  const ownerKey = ownerFilterKey.value
+  const statusSet =
+    shownStatuses.value.length > 0 ? new Set<TaskStatus>(shownStatuses.value) : null
   const rows: DisplayRow[] = []
   for (const b of doc.buckets) {
     let inBucket = doc.tasks.filter((t) => t.bucketId === b.id)
-    if (key === '__unassigned__') {
+    if (ownerKey === '__unassigned__') {
       inBucket = inBucket.filter((t) => t.ownerId == null)
-    } else if (key !== '') {
-      inBucket = inBucket.filter((t) => t.ownerId === key)
+    } else if (ownerKey !== '') {
+      inBucket = inBucket.filter((t) => t.ownerId === ownerKey)
     }
-    if (key !== '' && inBucket.length === 0) continue
+    if (statusSet) {
+      inBucket = inBucket.filter((t) => statusSet.has(t.status))
+    }
+    if ((ownerKey !== '' || statusSet) && inBucket.length === 0) continue
     rows.push({ kind: 'bucket', bucket: b })
     for (let i = 0; i < inBucket.length; i++) {
       const t = inBucket[i]!
@@ -683,14 +771,35 @@ function addTaskAfterRow(r: number) {
 
 function rowCellClass(row: DisplayRow, ci: number): string {
   const base = 'px-2 py-1 align-top'
-  if (row.kind === 'task' && ci === 0) return `${base} pl-3`
-  return base
+  let cls = base
+  if (row.kind === 'task' && ci === 0) cls += ' pl-3'
+
+  // With `border-separate`, borders on `<tr>` are unreliable — paint accents on cells.
+  if (row.kind === 'bucket') {
+    if (ci === 0) cls += ' border-l-[3px] border-l-indigo-400'
+    return cls
+  }
+  if (row.kind !== 'task') return cls
+
+  const t = row.task
+  if (t.status === 'blocked') {
+    if (ci === 0) cls += ' border-l-[3px] border-l-red-500'
+    return cls
+  }
+  if (t.atRisk) {
+    return cls
+  }
+  if (t.status === 'done') {
+    if (ci === 0) cls += ' border-l-[3px] border-l-emerald-500'
+    return cls
+  }
+  return cls
 }
 
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-1 flex-col p-4">
+  <div class="flex min-h-0 flex-1 flex-col overflow-hidden p-4">
     <div class="mb-4 flex shrink-0 flex-wrap items-center justify-between gap-3">
       <div class="flex min-w-0 flex-wrap items-center gap-2">
         <h2 class="text-xl font-semibold">Tasks</h2>
@@ -723,6 +832,36 @@ function rowCellClass(row: DisplayRow, ci: number): string {
             <option v-for="p in people" :key="p.id" :value="p.id">{{ p.name }}</option>
           </select>
         </label>
+        <div
+          v-if="store.doc"
+          class="flex max-w-full flex-col gap-1.5 rounded-lg border border-slate-200/90 bg-slate-50/80 px-2.5 py-2 text-sm text-slate-600 sm:max-w-none"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="shrink-0 font-medium text-slate-500">Statuses to show</span>
+            <button
+              type="button"
+              class="shrink-0 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              @click="showAllStatuses"
+            >
+              All
+            </button>
+          </div>
+          <div class="flex flex-wrap gap-x-3 gap-y-1.5" role="group" aria-label="Filter by task status">
+            <label
+              v-for="s in TABLE_STATUS_FILTERS"
+              :key="'stf-' + s"
+              class="inline-flex cursor-pointer items-center gap-1.5 capitalize text-slate-700"
+            >
+              <input
+                type="checkbox"
+                class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500/30"
+                :checked="isStatusShown(s)"
+                @change="toggleStatusFilter(s, ($event.target as HTMLInputElement).checked)"
+              />
+              <span>{{ s.replace(/-/g, ' ') }}</span>
+            </label>
+          </div>
+        </div>
         <details v-if="store.doc" class="relative z-20 text-sm" @click.stop>
         <summary
           class="cursor-pointer list-none rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 shadow-sm hover:bg-slate-50 [&::-webkit-details-marker]:hidden"
@@ -736,7 +875,7 @@ function rowCellClass(row: DisplayRow, ci: number): string {
           <p class="border-b border-slate-100 px-3 pb-2 text-xs font-medium text-slate-500">
             Pick columns for both exports. CSV is plain text; HTML is a simple black-bordered table
             (bucket titles + tasks), title “{name} plan”, summary workdays + projected delivery. Current
-            owner filter applies.
+            owner filter and selected statuses apply.
           </p>
           <div class="flex flex-wrap gap-2 border-b border-slate-100 px-3 py-2">
             <button
@@ -844,38 +983,39 @@ function rowCellClass(row: DisplayRow, ci: number): string {
       </div>
     </div>
     <p
-      v-if="store.doc && ownerFilterKey && displayRows.length === 0"
+      v-if="store.doc && (ownerFilterKey || shownStatuses.length > 0) && displayRows.length === 0"
       class="mb-2 shrink-0 text-sm text-slate-500"
     >
-      No tasks match this owner filter.
+      No tasks match the current owner or status selection.
     </p>
     <p v-if="!store.doc" class="shrink-0 text-muted">Open or create a project first.</p>
     <div
       v-else
-      ref="tableWrap"
-      class="tasks-table-scroll min-h-0 flex-1 rounded-2xl border border-slate-200/90 bg-white shadow-sm shadow-slate-900/5 outline-none ring-offset-2 focus-visible:ring-2 focus-visible:ring-indigo-400/50"
-      tabindex="0"
-      role="treegrid"
-      :aria-rowcount="displayRows.length"
-      :aria-colcount="visibleCols.length + 1"
-      @keydown="onKeyDown"
-      @focusin="onFocusIn"
-      @scroll="closeMenu"
+      class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm shadow-slate-900/5 ring-offset-2 focus-within:outline-none"
     >
-      <table class="w-max min-w-full text-sm text-slate-800">
-        <thead
-          class="sticky top-0 z-10 bg-gradient-to-b from-slate-50 to-slate-100/95 text-left text-xs font-semibold uppercase tracking-wide text-slate-500 shadow-sm shadow-slate-900/5"
-        >
+      <div
+        ref="tableWrap"
+        class="tasks-table-scroll relative min-h-0 min-w-0 flex-1 outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/50"
+        tabindex="0"
+        role="treegrid"
+        :aria-rowcount="displayRows.length"
+        :aria-colcount="visibleCols.length + 1"
+        @keydown="onKeyDown"
+        @focusin="onFocusIn"
+        @scroll="closeMenu"
+      >
+      <table class="w-max min-w-full border-separate border-spacing-0 text-sm text-slate-800">
+        <thead class="text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
           <tr>
             <th
               v-for="c in visibleCols"
               :key="c"
-              class="px-3 py-3 border-b border-slate-200/80"
+              class="sticky top-0 z-30 border-b border-slate-200/80 bg-slate-50 px-3 py-3 shadow-sm"
             >
               {{ colLabel(c) }}
             </th>
             <th
-              class="w-12 px-1 py-3 border-b border-slate-200/80 text-center text-slate-400 normal-case"
+              class="sticky top-0 z-30 w-12 border-b border-slate-200/80 bg-slate-50 px-1 py-3 text-center text-slate-400 shadow-sm normal-case"
             >
               <span class="sr-only">Row actions</span>
               <span class="text-lg leading-none text-slate-400" aria-hidden="true">⋯</span>
@@ -889,18 +1029,23 @@ function rowCellClass(row: DisplayRow, ci: number): string {
             class="border-b border-slate-100 transition-colors"
             :class="[
               row.kind === 'bucket'
-                ? 'bg-gradient-to-r from-indigo-50 via-violet-50/80 to-fuchsia-50/40 border-l-[3px] border-l-indigo-400'
+                ? 'bg-gradient-to-r from-indigo-50 via-violet-50/80 to-fuchsia-50/40'
                 : row.kind === 'task' && row.task.status === 'blocked'
-                  ? 'border-l-[3px] border-l-red-500 bg-red-50/85 hover:bg-red-50'
+                  ? 'bg-red-50/85 hover:bg-red-50'
                   : row.kind === 'task' && row.task.atRisk
-                    ? 'border-2 border-red-500 bg-red-50/25 hover:bg-red-50/40'
-                    : 'bg-slate-50/40 hover:bg-slate-50/90',
+                    ? 'bg-red-50/25 outline outline-2 outline-offset-[-2px] outline-red-500 hover:bg-red-50/40'
+                    : row.kind === 'task' && row.task.status === 'done'
+                      ? 'bg-emerald-100 hover:bg-emerald-100/95'
+                      : 'bg-slate-50/40 hover:bg-slate-50/90',
               r === focusRow ? 'ring-1 ring-inset ring-indigo-300/60 bg-indigo-50/20' : '',
               r === focusRow && row.kind === 'task' && row.task.status === 'blocked'
                 ? '!bg-red-50/95 ring-red-300/50'
                 : '',
               r === focusRow && row.kind === 'task' && row.task.atRisk && row.task.status !== 'blocked'
                 ? '!bg-red-50/50 ring-red-400/40'
+                : '',
+              r === focusRow && row.kind === 'task' && row.task.status === 'done' && !row.task.atRisk
+                ? '!bg-emerald-200/90 ring-emerald-400/45'
                 : '',
             ]"
             :aria-level="row.kind === 'bucket' ? 1 : 2"
@@ -1187,6 +1332,7 @@ function rowCellClass(row: DisplayRow, ci: number): string {
           </tr>
         </tbody>
       </table>
+      </div>
     </div>
     <Teleport to="body">
       <div

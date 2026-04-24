@@ -43,7 +43,6 @@ export const taskSchema = z
     description: z.string().default(''),
     bucketId: z.string(),
     ownerId: z.string().nullable(),
-    supportedByPersonIds: z.array(z.string()).default([]),
     status: taskStatusSchema,
     /** Timestamped entries when the task is / was blocked (like `notes`). */
     blockedNotes: z.array(taskNoteSchema).default([]),
@@ -114,6 +113,13 @@ export const tasksTableColumnKeySchema = z.enum(TASKS_TABLE_COLUMN_KEYS)
 export const projectUiSchema = z.object({
   /** Column keys hidden on the tasks table; omitted keys are shown. */
   tasksTableHiddenColumns: z.array(tasksTableColumnKeySchema).default([]),
+  /** Tasks table owner filter: `''` = all, `__unassigned__`, or `people[].id`. */
+  tasksTableOwnerFilterKey: z.string().default(''),
+  /**
+   * Tasks table: which workflow statuses to show. Empty = show all statuses.
+   * Non-empty = only tasks whose `status` is in this list.
+   */
+  tasksTableShownStatuses: z.array(taskStatusSchema).default([]),
 })
 
 export const projectFileSchema = z.object({
@@ -122,7 +128,11 @@ export const projectFileSchema = z.object({
   people: z.array(personSchema),
   buckets: z.array(bucketSchema),
   tasks: z.array(taskSchema),
-  ui: projectUiSchema.default({ tasksTableHiddenColumns: [] }),
+  ui: projectUiSchema.default({
+    tasksTableHiddenColumns: [],
+    tasksTableOwnerFilterKey: '',
+    tasksTableShownStatuses: [],
+  }),
 })
 
 export type ProjectFile = z.infer<typeof projectFileSchema>
@@ -139,9 +149,43 @@ function cloneProjectJson(data: unknown): unknown {
   return JSON.parse(JSON.stringify(data)) as unknown
 }
 
+const VALID_TASK_STATUS_KEYS = new Set<string>([
+  'new',
+  'in-progress',
+  'done',
+  'blocked',
+  'on-hold',
+])
+
+/** Map legacy single-status filter to `tasksTableShownStatuses`; strip unknown entries. */
+function migrateTasksTableUi(prepared: unknown) {
+  if (prepared == null || typeof prepared !== 'object') return
+  const ui = (prepared as { ui?: Record<string, unknown> }).ui
+  if (!ui || typeof ui !== 'object') return
+
+  const oldSingle = ui.tasksTableStatusFilterKey
+  const rawList = ui.tasksTableShownStatuses
+  const cleaned: string[] = []
+  if (Array.isArray(rawList)) {
+    for (const x of rawList) {
+      if (typeof x === 'string' && VALID_TASK_STATUS_KEYS.has(x)) cleaned.push(x)
+    }
+  }
+
+  if (cleaned.length > 0) {
+    ui.tasksTableShownStatuses = cleaned
+  } else if (typeof oldSingle === 'string' && oldSingle && VALID_TASK_STATUS_KEYS.has(oldSingle)) {
+    ui.tasksTableShownStatuses = [oldSingle]
+  } else {
+    ui.tasksTableShownStatuses = []
+  }
+  delete ui.tasksTableStatusFilterKey
+}
+
 export function parseProjectFile(data: unknown): ProjectFile {
   const prepared = cloneProjectJson(data)
   migrateLegacyBlockedNotes(prepared)
+  migrateTasksTableUi(prepared)
   return projectFileSchema.parse(prepared)
 }
 
@@ -149,6 +193,7 @@ export function safeParseProjectFile(data: unknown) {
   try {
     const prepared = cloneProjectJson(data)
     migrateLegacyBlockedNotes(prepared)
+    migrateTasksTableUi(prepared)
     return projectFileSchema.safeParse(prepared)
   } catch {
     return projectFileSchema.safeParse(data)

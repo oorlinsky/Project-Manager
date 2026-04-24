@@ -26,7 +26,6 @@ export function createEmptyProject(name = 'New project'): ProjectFile {
         description: '',
         bucketId: b1,
         ownerId: p1,
-        supportedByPersonIds: [],
         status: 'new',
         blockedNotes: [],
         completionPercent: 0,
@@ -41,6 +40,8 @@ export function createEmptyProject(name = 'New project'): ProjectFile {
     ],
     ui: {
       tasksTableHiddenColumns: [],
+      tasksTableOwnerFilterKey: '',
+      tasksTableShownStatuses: [],
     },
   }
 }
