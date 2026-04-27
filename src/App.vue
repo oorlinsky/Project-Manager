@@ -166,11 +166,23 @@ onUnmounted(() => {
         >
           <div class="flex items-center justify-between gap-2 text-[11px] font-medium text-muted">
             <span>Work complete</span>
-            <span class="tabular-nums text-foreground">{{ headerCompletionPct }}%</span>
+            <span
+              class="tabular-nums font-semibold"
+              :class="{
+                'text-health-green': headerHealth === 'green',
+                'text-health-yellow': headerHealth === 'yellow',
+                'text-health-red': headerHealth === 'red',
+              }"
+            >{{ headerCompletionPct }}%</span>
           </div>
           <div class="h-2 w-full overflow-hidden rounded-full bg-slate-200/90 dark:bg-slate-700/90">
             <div
-              class="h-full rounded-full bg-gradient-to-r from-emerald-500 to-green-600 transition-[width] duration-300"
+              class="h-full rounded-full bg-gradient-to-r transition-[width] duration-300"
+              :class="{
+                'from-emerald-500 to-green-600': headerHealth === 'green',
+                'from-amber-400 to-amber-600': headerHealth === 'yellow',
+                'from-red-500 to-red-700': headerHealth === 'red',
+              }"
               :style="{ width: `${headerCompletionPct}%` }"
             />
           </div>

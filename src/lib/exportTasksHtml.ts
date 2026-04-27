@@ -1,5 +1,6 @@
 import type { ProjectFile, Task, TaskStatus, TasksTableColumnKey } from './schema'
 import type { ScheduleResult } from './schedule'
+import { computeHealth, type HealthColor } from './health'
 import { taskWorkdaysForSummary } from './projectWorkComplete'
 import {
   buildTasksTableExportRows,
@@ -118,8 +119,16 @@ h1 { font-size: 1.25rem; font-weight: 700; margin: 0; color: #000; }
 }
 .overall-completion .overall-pct {
   font-weight: 700;
-  color: #166534;
   tabular-nums;
+}
+.overall-completion .overall-pct--green {
+  color: hsl(142 76% 36%);
+}
+.overall-completion .overall-pct--yellow {
+  color: hsl(38 92% 50%);
+}
+.overall-completion .overall-pct--red {
+  color: hsl(0 72% 51%);
 }
 .overall-completion .overall-bar-outer {
   height: 10px;
@@ -131,8 +140,16 @@ h1 { font-size: 1.25rem; font-weight: 700; margin: 0; color: #000; }
 .overall-completion .overall-bar-fill {
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, #22c55e, #16a34a);
   min-width: 0;
+}
+.overall-completion .overall-bar-fill--green {
+  background: linear-gradient(90deg, #22c55e, #16a34a);
+}
+.overall-completion .overall-bar-fill--yellow {
+  background: linear-gradient(90deg, #f59e0b, #d97706);
+}
+.overall-completion .overall-bar-fill--red {
+  background: linear-gradient(90deg, #ef4444, #b91c1c);
 }
 .meta { font-size: 12px; color: #333; margin: 0 0 1rem; }
 table.plan { width: 100%; border-collapse: collapse; color: #000; }
@@ -226,6 +243,8 @@ export function buildTasksTableHtmlDocument(
       ? Math.round(Math.min(100, (workCompleteEquivalent / totalWorkdays) * 100))
       : 0
 
+  const healthForBar: HealthColor = sch ? computeHealth(doc, sch) : 'green'
+
   const headerCells = cols.map((c) => `<th>${escapeHtml(exportColumnHeader(c))}</th>`).join('')
   const body: string[] = []
 
@@ -282,10 +301,10 @@ export function buildTasksTableHtmlDocument(
   <div class="overall-completion">
     <div class="overall-row">
       <span><strong>Overall work complete</strong></span>
-      <span class="overall-pct">${overallPct}%</span>
+      <span class="overall-pct overall-pct--${healthForBar}">${overallPct}%</span>
     </div>
     <div class="overall-bar-outer">
-      <div class="overall-bar-fill" style="width: ${overallPct}%"></div>
+      <div class="overall-bar-fill overall-bar-fill--${healthForBar}" style="width: ${overallPct}%"></div>
     </div>
   </div>
   <p class="meta">Exported ${escapeHtml(stamp)} · Owner: ${escapeHtml(ownerLabel)} · Status: ${escapeHtml(statusLabel)}</p>
