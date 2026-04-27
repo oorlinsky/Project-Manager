@@ -862,14 +862,14 @@ function rowCellClass(row: DisplayRow, ci: number): string {
             </label>
           </div>
         </div>
-        <details v-if="store.doc" class="relative z-20 text-sm" @click.stop>
+        <details v-if="store.doc" class="relative z-50 text-sm" @click.stop>
         <summary
           class="cursor-pointer list-none rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 shadow-sm hover:bg-slate-50 [&::-webkit-details-marker]:hidden"
         >
           Export table
         </summary>
         <div
-          class="absolute right-0 mt-1 w-[min(22rem,calc(100vw-2rem))] max-h-[min(70vh,28rem)] overflow-y-auto rounded-xl border border-slate-200/90 bg-white py-2 text-slate-800 shadow-lg ring-1 ring-slate-900/5"
+          class="absolute right-0 z-50 mt-1 w-[min(22rem,calc(100vw-2rem))] max-h-[min(70vh,28rem)] overflow-y-auto rounded-xl border border-slate-200/90 bg-white py-2 text-slate-800 shadow-lg ring-1 ring-slate-900/5"
           @mousedown.stop
         >
           <p class="border-b border-slate-100 px-3 pb-2 text-xs font-medium text-slate-500">
@@ -950,14 +950,14 @@ function rowCellClass(row: DisplayRow, ci: number): string {
           </div>
         </div>
       </details>
-        <details v-if="store.doc" class="relative z-20 text-sm" @click.stop>
+        <details v-if="store.doc" class="relative z-50 text-sm" @click.stop>
         <summary
           class="cursor-pointer list-none rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 shadow-sm hover:bg-slate-50 [&::-webkit-details-marker]:hidden"
         >
           Columns
         </summary>
         <div
-          class="absolute right-0 mt-1 min-w-[13rem] rounded-xl border border-slate-200/90 bg-white py-2 text-slate-800 shadow-lg ring-1 ring-slate-900/5"
+          class="absolute right-0 z-50 mt-1 min-w-[13rem] rounded-xl border border-slate-200/90 bg-white py-2 text-slate-800 shadow-lg ring-1 ring-slate-900/5"
           @mousedown.stop
         >
           <p class="border-b border-slate-100 px-3 pb-2 text-xs font-medium text-slate-500">
@@ -1010,12 +1010,12 @@ function rowCellClass(row: DisplayRow, ci: number): string {
             <th
               v-for="c in visibleCols"
               :key="c"
-              class="sticky top-0 z-30 border-b border-slate-200/80 bg-slate-50 px-3 py-3 shadow-sm"
+              class="sticky top-0 z-10 border-b border-slate-200/80 bg-slate-50 px-3 py-3 shadow-sm"
             >
               {{ colLabel(c) }}
             </th>
             <th
-              class="sticky top-0 z-30 w-12 border-b border-slate-200/80 bg-slate-50 px-1 py-3 text-center text-slate-400 shadow-sm normal-case"
+              class="sticky top-0 z-10 w-12 border-b border-slate-200/80 bg-slate-50 px-1 py-3 text-center text-slate-400 shadow-sm normal-case"
             >
               <span class="sr-only">Row actions</span>
               <span class="text-lg leading-none text-slate-400" aria-hidden="true">⋯</span>
